@@ -8,5 +8,4 @@ import (
 type Command interface {
 	Meta() discord.SlashCommandCreate
 	OverrideRouter(h *handler.Mux)
-	ExecuteSlash(event *handler.CommandEvent) error
 }
