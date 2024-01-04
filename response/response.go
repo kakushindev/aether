@@ -5,10 +5,11 @@ import (
 )
 
 const (
-	ColorInfo    = 0x3e9f85
-	ColorError   = 0xc75a5a
-	ColorSuccess = 0x99db4d
-	ColorWarning = 0xe8dcbf
+	ColorInfo        = 0x3e9f85
+	ColorError       = 0xc75a5a
+	ColorSuccess     = 0x99db4d
+	ColorWarning     = 0xe8dcbf
+	ColorDiscordDark = 0x2b2d31
 )
 
 const (
