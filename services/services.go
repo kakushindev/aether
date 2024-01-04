@@ -1,6 +1,7 @@
 package services
 
 import (
+	"encoding/binary"
 	"errors"
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/webhook"
@@ -8,6 +9,7 @@ import (
 	"github.com/go-resty/resty/v2"
 	"github.com/kakushindev/aether/config"
 	"github.com/kakushindev/aether/services/tiktok"
+	"github.com/kakushindev/aether/services/youtube"
 )
 
 var fileSizeLimit = []int64{
@@ -19,19 +21,25 @@ var fileSizeLimit = []int64{
 
 type Services interface {
 	GetTikTokClient() tiktok.Client
+	GetYouTubeClient() youtube.Client
 	DownloadMedia(url string) (*resty.Response, error)
 	SendMediaToWebhook(file *discord.File, guild discord.Guild, author discord.User) (*discord.Message, error)
-	IsMediaTooLarge(guild discord.Guild, file *resty.Response) bool
+	IsMediaTooLarge(guild discord.Guild, buffer []byte) bool
 }
 
 type services struct {
 	httpClient     *resty.Client
 	tiktokClient   tiktok.Client
+	youtubeClient  youtube.Client
 	boostedWebhook *config.BoostedServerWebhook
 }
 
-func (s services) IsMediaTooLarge(guild discord.Guild, file *resty.Response) bool {
-	return file.Size() > fileSizeLimit[guild.PremiumTier]
+func (s services) GetYouTubeClient() youtube.Client {
+	return s.youtubeClient
+}
+
+func (s services) IsMediaTooLarge(guild discord.Guild, byte []byte) bool {
+	return int64(binary.Size(byte)) > fileSizeLimit[guild.PremiumTier]
 }
 
 func (s services) SendMediaToWebhook(file *discord.File, guild discord.Guild, author discord.User) (msg *discord.Message, err error) {
@@ -65,5 +73,6 @@ func NewServices(resty *resty.Client, webhook *config.BoostedServerWebhook) Serv
 		httpClient:     resty,
 		tiktokClient:   tiktok.NewTikTokService(resty),
 		boostedWebhook: webhook,
+		youtubeClient:  youtube.NewYouTubeClient(resty),
 	}
 }
