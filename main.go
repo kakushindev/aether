@@ -2,7 +2,7 @@ package main
 
 import (
 	_ "github.com/joho/godotenv/autoload"
-	"github.com/kakushindev/aether/cmd"
+	cmd "github.com/kakushindev/aether/cmd/main"
 )
 
 func main() {
