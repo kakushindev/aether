@@ -1,8 +1,9 @@
 package client
 
 import (
+	"context"
 	"github.com/disgoorg/disgo/bot"
-	"github.com/disgoorg/disgo/events"
+	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/handler"
 	"github.com/kakushindev/aether/config"
 	"github.com/kakushindev/aether/services"
@@ -13,13 +14,14 @@ type Client interface {
 	GetConfig() config.Config
 	GetHandler() *handler.Mux
 	GetServices() services.Services
-	handleMessageCreate(event *events.MessageCreate)
+	Start(context context.Context) error
+	SyncCommands(cmd []discord.ApplicationCommandCreate) error
 }
 
 type clientImpl struct {
-	instance  bot.Client
-	config    config.Config
-	handler   *handler.Mux
-	services  services.Services
-	userQueue map[string]bool
+	instance bot.Client
+	config   config.Config
+	handler  *handler.Mux
+	services services.Services
+	started  *bool
 }
