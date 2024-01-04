@@ -57,14 +57,6 @@ func (c *downloadCommand) OverrideRouter(h *handler.Mux) {
 	})
 }
 
-func (c *downloadCommand) ExecuteSlash(event *handler.CommandEvent) (err error) {
-	if err = event.DeferCreateMessage(false); err != nil {
-		return
-	}
-
-	return err
-}
-
 func (c *downloadCommand) executeYtShorts(event *handler.CommandEvent) (err error) {
 	if err = event.DeferCreateMessage(false); err != nil {
 		return

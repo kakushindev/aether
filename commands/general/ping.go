@@ -7,6 +7,7 @@ import (
 	"github.com/kakushindev/aether/client"
 	"github.com/kakushindev/aether/commands"
 	"github.com/kakushindev/aether/response"
+	"go.openly.dev/pointy"
 	"time"
 )
 
@@ -22,10 +23,10 @@ func (c *pingCommand) Meta() discord.SlashCommandCreate {
 }
 
 func (c *pingCommand) OverrideRouter(h *handler.Mux) {
-	h.Command("/ping", c.ExecuteSlash)
+	h.Command("/ping", c.executePing)
 }
 
-func (c *pingCommand) ExecuteSlash(event *handler.CommandEvent) (err error) {
+func (c *pingCommand) executePing(event *handler.CommandEvent) (err error) {
 	start := time.Now()
 	if err = event.CreateMessage(discord.MessageCreate{Content: "🏓 Pong!"}); err != nil {
 		return
@@ -41,7 +42,8 @@ func (c *pingCommand) ExecuteSlash(event *handler.CommandEvent) (err error) {
 
 	_, err = event.UpdateInteractionResponse(
 		discord.MessageUpdate{
-			Embeds: &[]discord.Embed{embed.Build()},
+			Content: pointy.String(""),
+			Embeds:  &[]discord.Embed{embed.Build()},
 		})
 
 	return err
