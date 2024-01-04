@@ -261,7 +261,7 @@ func (c clientImpl) handleMessageCreate(event *events.MessageCreate) {
 						Underline:         true,
 					})
 
-					if c.services.IsMediaTooLarge(guild, res) {
+					if c.services.IsMediaTooLarge(guild, res.Body()) {
 						if msg, boostErr := c.services.SendMediaToWebhook(
 							discord.NewFile(fmt.Sprintf("%s.mp4", postId), "", bytes.NewReader(res.Body())),
 							guild,
@@ -309,10 +309,9 @@ func (c clientImpl) handleMessageCreate(event *events.MessageCreate) {
 						SetMessageReferenceByID(event.MessageID).
 						SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{authorId}}).
 						AddEmbeds(
-							response.CreateEmbed(response.ColorInfo, nil, nil).
+							response.CreateEmbed(response.ColorDiscordDark, nil, nil).
 								SetTitlef("**@%s**", parsedData.Author.UniqueId).
 								SetURL(url).
-								SetColor(0x2b2d31).
 								SetDescription(fmt.Sprintf("%s\n\n**❤️ `%s` • 💬 `%s` • ▶️ `%s`**", caption, strconv.Itoa(parsedData.Statistics.DiggCount), strconv.Itoa(parsedData.Statistics.CommentCount), strconv.Itoa(parsedData.Statistics.PlayCount))).
 								Build())
 
