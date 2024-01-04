@@ -1,13 +1,9 @@
-package category
-
-import (
-	"github.com/kakushindev/aether/commands"
-)
+package commands
 
 var Categories []Category
 
 type Category interface {
-	Commands() *[]commands.Command
+	Commands() *[]Command
 }
 
 func RegisterCategory(category Category) {
