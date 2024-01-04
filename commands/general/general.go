@@ -1,7 +1,6 @@
 package general
 
 import (
-	"github.com/kakushindev/aether/category"
 	"github.com/kakushindev/aether/client"
 	"github.com/kakushindev/aether/commands"
 )
@@ -16,6 +15,6 @@ func (c *generalCategory) Commands() *[]commands.Command {
 	}
 }
 
-func NewGeneralCategory(client client.Client) category.Category {
+func NewGeneralCategory(client client.Client) commands.Category {
 	return &generalCategory{client}
 }

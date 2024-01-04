@@ -1,7 +1,6 @@
 package downloader
 
 import (
-	"github.com/kakushindev/aether/category"
 	"github.com/kakushindev/aether/client"
 	"github.com/kakushindev/aether/commands"
 )
@@ -16,6 +15,6 @@ func (c *downloaderCategory) Commands() *[]commands.Command {
 	}
 }
 
-func NewDownloaderCategory(client client.Client) category.Category {
+func NewDownloaderCategory(client client.Client) commands.Category {
 	return &downloaderCategory{client}
 }
