@@ -16,10 +16,10 @@ import (
 )
 
 func Run() {
-	l := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
-		Level: slog.LevelDebug,
-	}))
-	slog.SetDefault(l)
+	// l := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
+	//	Level: slog.LevelDebug,
+	// }))
+	// slog.SetDefault(l)
 
 	c, err := client.NewClient()
 
