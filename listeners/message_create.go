@@ -91,7 +91,7 @@ func processInstagram(m *messageCreate, event *events.MessageCreate, url string)
 
 	event.Client().Rest().CreateMessage(event.ChannelID,
 		discord.NewMessageCreateBuilder().
-			SetContentf(strings.Replace(url, "instagram", "ddinstagram", -1)).
+			SetContentf(strings.Replace(url, "instagram.com", "ddinstagram.com", -1)).
 			SetMessageReferenceByID(event.MessageID).
 			SetAllowedMentions(&discord.AllowedMentions{RepliedUser: false, Users: []snowflake.ID{authorId}}).
 			Build(),
@@ -118,10 +118,10 @@ func processTwitter(m *messageCreate, event *events.MessageCreate, url string) {
 		}()
 	}
 
-	newUrl := strings.Replace(url, "twitter", "fxtwitter", -1)
+	newUrl := strings.Replace(url, "twitter.com", "fxtwitter.com", -1)
 
 	if strings.Contains(url, "x") {
-		newUrl = strings.Replace(url, "x", "fxtwitter", -1)
+		newUrl = strings.Replace(url, "x.com", "fxtwitter.com", -1)
 	}
 
 	event.Client().Rest().CreateMessage(event.ChannelID,
