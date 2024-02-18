@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"log/slog"
+
 	"github.com/disgoorg/disgo"
 	"github.com/disgoorg/disgo/bot"
 	"github.com/disgoorg/disgo/cache"
@@ -13,7 +15,6 @@ import (
 	"github.com/kakushindev/aether/config"
 	"github.com/kakushindev/aether/services"
 	"go.openly.dev/pointy"
-	"log/slog"
 )
 
 func (c clientImpl) GetInstance() bot.Client {
@@ -35,7 +36,6 @@ func (c clientImpl) GetServices() services.Services {
 func (c clientImpl) Start(context context.Context) (err error) {
 	if c.started != nil {
 		panic("this function is meant to be called once!")
-		return
 	}
 
 	c.started = pointy.Bool(true)
