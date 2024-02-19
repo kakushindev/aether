@@ -120,7 +120,7 @@ func processTwitter(m *messageCreate, event *events.MessageCreate, url string) {
 
 	newUrl := strings.Replace(url, "twitter.com", "fxtwitter.com", -1)
 
-	if strings.Contains(url, "x") {
+	if strings.Contains(url, "x.com") {
 		newUrl = strings.Replace(url, "x.com", "fxtwitter.com", -1)
 	}
 
