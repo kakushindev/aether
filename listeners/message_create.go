@@ -366,7 +366,6 @@ firstLoop:
 					Build(),
 			)
 		}()
-		return
 	}
 
 	wg.Wait()
