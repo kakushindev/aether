@@ -51,7 +51,7 @@ func (t *tiktokClient) ResolvePost(id string) (rawAweme *RawAweme, err error) {
 		SetQueryParams(map[string]string{
 			"aweme_id": id,
 		}).
-		Get("https://api16-normal-c-useast1a.tiktokv.com/aweme/v1/feed/")
+		Get("https://api22-normal-c-useast2a.tiktokv.com/aweme/v1/feed/")
 
 	if err != nil {
 		return
