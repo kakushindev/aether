@@ -46,12 +46,20 @@ func getVideoPatternResult(url string) []regexp2.Group {
 
 func (t *tiktokClient) ResolvePost(id string) (rawAweme *RawAweme, err error) {
 	response, err := t.client.R().
-		SetHeader("User-Agent", "com.ss.android.ugc.trill/494+Mozilla/5.0+(Linux;+Android+12;+2112123G+Build/SKQ1.211006.001;+wv)+AppleWebKit/537.36+(KHTML,+like+Gecko)+Version/4.0+Chrome/107.0.5304.105+Mobile+Safari/537.36").
+		SetHeader("User-Agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36").
 		SetResult(&APIResponse{}).
 		SetQueryParams(map[string]string{
-			"aweme_id": id,
+			"aweme_id":        id,
+			"iid":             "7318518857994389254",
+			"device_id":       "7318517321748022790",
+			"channel":         "googleplay",
+			"app_name":        "musical_ly",
+			"version_code":    "300904",
+			"device_platform": "android",
+			"device_type":     "ASUS_Z01QD",
+			"os_version":      "9",
 		}).
-		Get("https://api22-normal-c-useast2a.tiktokv.com/aweme/v1/feed/")
+		Get("https://api22-normal-c-alisg.tiktokv.com/aweme/v1/feed/")
 
 	if err != nil {
 		return
