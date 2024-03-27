@@ -482,13 +482,11 @@ func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *ti
 
 		// Save to redis
 		if m.Client.Redis().Exists(context.Background(), fmt.Sprintf("image:%s", data.Id)).Val() == 0 {
-			for _, chunk := range chunkedImages {
-				for i, image := range chunk {
-					m.Client.Redis().ZAdd(context.Background(), fmt.Sprintf("image:%s", data.Id), redis.Z{
-						Score:  float64(i),
-						Member: image,
-					})
-				}
+			for i, image := range data.ImageData.Images {
+				m.Client.Redis().ZAdd(context.Background(), fmt.Sprintf("image:%s", data.Id), redis.Z{
+					Score:  float64(i),
+					Member: image,
+				})
 			}
 			m.Client.Redis().Expire(context.Background(), fmt.Sprintf("image:%s", data.Id), time.Hour*24*14)
 		}
