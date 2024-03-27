@@ -2,6 +2,7 @@ package downloader
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/handler"
@@ -11,8 +12,12 @@ import (
 	"github.com/kakushindev/aether/utils"
 	"go.openly.dev/pointy"
 	"io"
+	"log/slog"
 	url2 "net/url"
 	"strconv"
+	"strings"
+	"sync"
+	"time"
 )
 
 type downloadCommand struct {
@@ -55,6 +60,237 @@ func (c *downloadCommand) OverrideRouter(h *handler.Mux) {
 		r.Command("/tiktok", c.executeTikTok)
 		r.Command("/ytshorts", c.executeYtShorts)
 	})
+	h.Component("/tiktok_downloader/{authorId}/{type}", c.handleTikTokImagePagination)
+}
+
+func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEvent) error {
+	var authorId = event.Variables["authorId"]
+	var buttonType = event.Variables["type"]
+
+	if event.Member().User.ID.String() != authorId {
+		return event.CreateMessage(
+			discord.NewMessageCreateBuilder().
+				SetEmbeds(
+					response.CreateEmbed(
+						response.ColorError,
+						pointy.String("You are not allowed to use this button."),
+						pointy.Bool(true),
+					).Build(),
+				).
+				SetFlags(discord.MessageFlagEphemeral).
+				Build(),
+		)
+	}
+
+	embed := event.Message.Embeds[0]
+	awemeId, err := c.client.GetServices().GetTikTokClient().ResolvePostId(embed.URL)
+
+	if err != nil {
+		return event.CreateMessage(
+			discord.NewMessageCreateBuilder().
+				SetEmbeds(
+					response.CreateEmbed(
+						response.ColorError,
+						pointy.String("Couldn't extract post ID"),
+						pointy.Bool(true),
+					).Build(),
+				).
+				SetFlags(discord.MessageFlagEphemeral).
+				Build(),
+		)
+	}
+
+	oldCurrentPage, err := strconv.Atoi(strings.Split(embed.Footer.Text, " ")[1])
+	totalPage, err := strconv.Atoi(strings.Split(embed.Footer.Text, " ")[3])
+
+	currentPage := oldCurrentPage - 1
+
+	if err != nil {
+		return event.CreateMessage(
+			discord.NewMessageCreateBuilder().
+				SetEmbeds(
+					response.CreateEmbed(
+						response.ColorError,
+						pointy.String("Could not extract page information"),
+						pointy.Bool(true),
+					).Build(),
+				).
+				SetFlags(discord.MessageFlagEphemeral).
+				Build(),
+		)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second*5)
+	var images = c.client.Redis().SMembers(ctx, fmt.Sprintf("image:%s", awemeId)).Val()
+	defer cancel()
+
+	var referencedMessageContent string
+
+	if event.Message.MessageReference.MessageID != nil {
+		if msgData, err := event.Client().Rest().GetMessage(
+			event.Channel().ID(), *event.Message.MessageReference.MessageID); err == nil {
+			referencedMessageContent = msgData.Content
+		}
+	}
+
+	var isSpoiler = false
+	var downloadAudio = false
+	var isFill = false
+
+	if strings.Contains(referencedMessageContent, "--fill") {
+		isFill = true
+	}
+
+	if strings.Contains(referencedMessageContent, "--spoiler") {
+		isSpoiler = true
+	}
+
+	if strings.Contains(referencedMessageContent, "--audio") {
+		downloadAudio = true
+	}
+
+	audioUrl := c.client.Redis().Get(context.Background(), fmt.Sprintf("audio:%s", awemeId)).Val()
+
+	// Re-download missing images
+	if len(images) == 0 || audioUrl == "" {
+		postData, err := c.client.GetServices().GetTikTokClient().ResolvePost(awemeId)
+		guild, _ := event.Guild()
+		slog.Info(fmt.Sprintf("revalidating %s images for @%s in %s", awemeId, event.Message.Author.Username, guild.Name))
+		if err != nil {
+			return event.CreateMessage(
+				discord.NewMessageCreateBuilder().
+					SetEmbeds(
+						response.CreateEmbed(
+							response.ColorError,
+							pointy.String("Failed to re-download post data"),
+							pointy.Bool(true),
+						).Build(),
+					).
+					SetFlags(discord.MessageFlagEphemeral).
+					Build(),
+			)
+		}
+
+		parsedData := c.client.GetServices().GetTikTokClient().ParseRawPost(*postData)
+		audioUrl = parsedData.Music.PlayUrl.Uri
+		images = append(images, parsedData.ImageData.Images...)
+		// Add images and audio to Redis asynchronously
+		go func() {
+			c.client.Redis().SAdd(context.Background(), fmt.Sprintf("image:%s", awemeId), images)
+			c.client.Redis().Set(context.TODO(), fmt.Sprintf("audio:%s", awemeId), audioUrl, time.Hour*24*14)
+			c.client.Redis().Expire(context.Background(), fmt.Sprintf("image:%s", awemeId), time.Hour*24*14)
+		}()
+	}
+
+	chunkedImages := utils.ChunkSlice(images, 9)
+
+	if !isFill {
+		chunkedImages = utils.ChunkSlice(images, 1)
+	}
+
+	switch buttonType {
+	case "prev":
+		{
+			currentPage -= 1
+			currentPage = ((currentPage % totalPage) + totalPage) % totalPage
+
+			if downloadAudio {
+				chunkedImages[currentPage] = append(chunkedImages[currentPage], audioUrl)
+			}
+
+			embed.Footer = &discord.EmbedFooter{
+				Text: fmt.Sprintf("Page %d of %d", currentPage+1, totalPage),
+			}
+
+			var files []*discord.File
+
+			if !isFill {
+				embed.Image = &discord.EmbedResource{URL: chunkedImages[currentPage][0]}
+				if downloadAudio {
+					files = c.downloadTikTokMedia([]string{audioUrl}, isSpoiler)
+				}
+			} else {
+				files = c.downloadTikTokMedia(chunkedImages[currentPage], isSpoiler)
+			}
+
+			return event.UpdateMessage(
+				discord.NewMessageUpdateBuilder().
+					SetFiles(files...).
+					SetEmbeds(embed).
+					SetContent(event.Message.Content).
+					Build())
+		}
+	case "next":
+		{
+			currentPage += 1
+			currentPage = ((currentPage % totalPage) + totalPage) % totalPage
+
+			if downloadAudio {
+				chunkedImages[currentPage] = append(chunkedImages[currentPage], audioUrl)
+			}
+
+			embed.Footer = &discord.EmbedFooter{
+				Text: fmt.Sprintf("Page %d of %d", currentPage+1, totalPage),
+			}
+
+			var files []*discord.File
+			if !isFill {
+				embed.Image = &discord.EmbedResource{URL: chunkedImages[currentPage][0]}
+				if downloadAudio {
+					files = c.downloadTikTokMedia([]string{audioUrl}, isSpoiler)
+				}
+			} else {
+				files = c.downloadTikTokMedia(chunkedImages[currentPage], isSpoiler)
+			}
+
+			return event.UpdateMessage(
+				discord.NewMessageUpdateBuilder().
+					SetFiles(files...).
+					SetEmbeds(embed).
+					SetContent(event.Message.Content).
+					Build())
+		}
+	case "delete":
+		{
+			return event.Client().Rest().DeleteMessage(event.Channel().ID(), event.Message.ID)
+		}
+	}
+	return nil
+}
+
+func (c *downloadCommand) downloadTikTokMedia(images []string, isSpoiler bool) []*discord.File {
+	var files []*discord.File
+	var wg sync.WaitGroup
+	for i, image := range images {
+		image := image
+		wg.Add(1)
+		i := i
+		go func() {
+			defer wg.Done()
+			res, err := c.client.GetServices().DownloadMedia(image)
+			if err != nil {
+				return
+			}
+			contentType := res.Header().Get("Content-Type")
+
+			// Audio must be the last file
+			if i == len(images)-1 {
+				contentType = "audio/mp3"
+				files = append(files, discord.NewFile(fmt.Sprintf("audio.%s", strings.Split(contentType, "/")[1]), "", bytes.NewReader(res.Body())))
+				return
+			}
+
+			if isSpoiler {
+				files = append(files, discord.NewFile(fmt.Sprintf("SPOILER_%s.%s", strconv.Itoa(i), strings.Split(contentType, "/")[1]), "", bytes.NewReader(res.Body())))
+				return
+			}
+
+			files = append(files, discord.NewFile(fmt.Sprintf("%s.%s", strconv.Itoa(i), strings.Split(contentType, "/")[1]), "", bytes.NewReader(res.Body())))
+		}()
+	}
+	wg.Wait()
+
+	return files
 }
 
 func (c *downloadCommand) executeYtShorts(event *handler.CommandEvent) (err error) {
@@ -212,7 +448,7 @@ func (c *downloadCommand) executeTikTok(event *handler.CommandEvent) (err error)
 	if parsedData.UrlType == "image" {
 		_, err := event.UpdateInteractionResponse(discord.MessageUpdate{
 			Embeds: &[]discord.Embed{
-				response.CreateEmbed(response.ColorError, pointy.String("Slideshow image isn't supported as for now."), pointy.Bool(true)).
+				response.CreateEmbed(response.ColorError, pointy.String("Slideshow image isn't supported as for now (send the link directly instead)."), pointy.Bool(true)).
 					Build(),
 			},
 		})
