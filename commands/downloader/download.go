@@ -138,7 +138,7 @@ func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEv
 	var downloadAudio = false
 	var isFill = false
 
-	if strings.Contains(referencedMessageContent, "--fill") {
+	if strings.Contains(referencedMessageContent, "--fill") || strings.Contains(referencedMessageContent, "--max") {
 		isFill = true
 	}
 

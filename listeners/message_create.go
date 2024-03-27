@@ -365,7 +365,7 @@ firstLoop:
 func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *tiktok.ParsedData) {
 	var isSpoiler = strings.Contains(event.Message.Content, "--spoiler")
 	var downloadAudio = strings.Contains(event.Message.Content, "--audio")
-	var isFill = strings.Contains(event.Message.Content, "--fill")
+	var isFill = strings.Contains(event.Message.Content, "--fill") || strings.Contains(event.Message.Content, "--max")
 
 	var files []*discord.File
 	var author = event.Message.Author
@@ -434,6 +434,11 @@ func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *ti
 		paginationMessage = "Page 1 of " + strconv.Itoa(len(chunkedImages))
 	}
 
+	var tipsMessage = ""
+	if !isFill && !downloadAudio {
+		tipsMessage = "\n||Tips: Use `--max` to download all images at once and `--audio` to include the audio.||"
+	}
+
 	embed := response.CreateEmbed(response.ColorDiscordDark, nil, nil).
 		SetTitlef(
 			"**@%s (%d images)**",
@@ -442,7 +447,8 @@ func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *ti
 		).
 		SetURL(data.Url).
 		SetFooterTextf(paginationMessage).
-		SetDescription(fmt.Sprintf("%s\n\n**❤️ `%s` • 💬 `%s` • ▶️ `%s`**", caption, strconv.Itoa(data.Statistics.DiggCount), strconv.Itoa(data.Statistics.CommentCount), strconv.Itoa(data.Statistics.PlayCount)))
+		SetDescription(
+			fmt.Sprintf("%s\n\n**❤️ `%s` • 💬 `%s` • ▶️ `%s`**%s", caption, strconv.Itoa(data.Statistics.DiggCount), strconv.Itoa(data.Statistics.CommentCount), strconv.Itoa(data.Statistics.PlayCount), tipsMessage))
 
 	msgBuilder := discord.NewMessageCreateBuilder().
 		SetContentf("**Requested by %s**", author.Mention()).
