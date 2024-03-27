@@ -2,13 +2,14 @@ package tiktok
 
 import (
 	"errors"
+	"fmt"
 	"github.com/corpix/uarand"
 	"github.com/dlclark/regexp2"
 	"github.com/go-resty/resty/v2"
 )
 
 var MobilePattern = regexp2.MustCompile(`^(?:https?:\/\/)?(?:vm|vt|www).tiktok.com\/(?:t\/\w+|\w+)`, 0)
-var VideoPattern = regexp2.MustCompile(`^(?:http:\/\/|https:\/\/|)(?:www\.|m\.|)tiktok\.com\/(@.+)\/video\/([0-9]+)`, 0)
+var VideoPattern = regexp2.MustCompile(`^(?:http:\/\/|https:\/\/|)(?:www\.|m\.|)tiktok\.com\/(@.+)\/(?:video|photo)\/([0-9]+)`, 0)
 
 type Client interface {
 	// ResolvePost resolves the given post id and returns the raw data
@@ -116,6 +117,7 @@ func (t *tiktokClient) ResolvePostId(url string) (finalId string, err error) {
 }
 
 func (t *tiktokClient) ParseRawPost(data RawAweme) (parsedData *ParsedData) {
+	var url string
 	urlDict := map[int]string{
 		0:   "video",
 		51:  "video",
@@ -128,9 +130,14 @@ func (t *tiktokClient) ParseRawPost(data RawAweme) (parsedData *ParsedData) {
 	urlType, ok := urlDict[data.AwemeType]
 	if ok == false {
 		urlType = "video"
+		url = fmt.Sprintf("https://www.tiktok.com/@%s/video/%s", data.Author.UniqueId, data.AwemeId)
+	} else {
+		url = fmt.Sprintf("https://www.tiktok.com/@%s/photo/%s", data.Author.UniqueId, data.AwemeId)
 	}
 
 	parsedData = &ParsedData{
+		Id:         data.AwemeId,
+		Url:        url,
 		Caption:    data.Desc,
 		CreateTime: int64(data.CreateTime),
 		Author:     data.Author,
