@@ -121,10 +121,7 @@ func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEv
 		)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*5)
-	var images = c.client.Redis().SMembers(ctx, fmt.Sprintf("image:%s", awemeId)).Val()
-	defer cancel()
-
+	var images = c.client.Redis().SMembers(context.Background(), fmt.Sprintf("image:%s", awemeId)).Val()
 	var referencedMessageContent string
 
 	if event.Message.MessageReference.MessageID != nil {
@@ -169,9 +166,9 @@ func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEv
 		)
 		postData, err := c.client.GetServices().GetTikTokClient().ResolvePost(awemeId)
 		guild, _ := event.Guild()
-		slog.Info(fmt.Sprintf("revalidating %s images for @%s in %s", awemeId, event.Message.Author.Username, guild.Name))
+		slog.Info(fmt.Sprintf("revalidating %s's images in %s", awemeId, guild.Name))
 		if err != nil {
-			return event.CreateMessage(
+			_, err = event.CreateFollowupMessage(
 				discord.NewMessageCreateBuilder().
 					SetEmbeds(
 						response.CreateEmbed(
@@ -183,6 +180,7 @@ func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEv
 					SetFlags(discord.MessageFlagEphemeral).
 					Build(),
 			)
+			return err
 		}
 
 		parsedData := c.client.GetServices().GetTikTokClient().ParseRawPost(*postData)
@@ -190,9 +188,11 @@ func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEv
 		images = append(images, parsedData.ImageData.Images...)
 		// Add images and audio to Redis asynchronously
 		go func() {
-			c.client.Redis().SAdd(context.Background(), fmt.Sprintf("image:%s", awemeId), images)
-			c.client.Redis().Set(context.TODO(), fmt.Sprintf("audio:%s", awemeId), audioUrl, time.Hour*24*14)
-			c.client.Redis().Expire(context.Background(), fmt.Sprintf("image:%s", awemeId), time.Hour*24*14)
+			if c.client.Redis().Exists(context.Background(), fmt.Sprintf("image:%s", awemeId)).Val() == 0 {
+				c.client.Redis().SAdd(context.Background(), fmt.Sprintf("image:%s", awemeId), images)
+				c.client.Redis().Expire(context.Background(), fmt.Sprintf("image:%s", awemeId), time.Hour*24*14)
+			}
+			c.client.Redis().Set(context.Background(), fmt.Sprintf("audio:%s", awemeId), audioUrl, time.Hour*24*14)
 		}()
 	}
 
