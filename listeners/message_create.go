@@ -366,6 +366,7 @@ func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *ti
 	var isSpoiler = strings.Contains(event.Message.Content, "--spoiler")
 	var downloadAudio = strings.Contains(event.Message.Content, "--audio")
 	var isFill = strings.Contains(event.Message.Content, "--fill")
+
 	var files []*discord.File
 	var author = event.Message.Author
 	var caption = utils.EscapeMarkdown(data.Caption, utils.EscapeMarkdownOptions{
@@ -392,32 +393,32 @@ func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *ti
 	if !isFill {
 		chunkedImages = utils.ChunkSlice(data.ImageData.Images, 1)
 		firstPage = chunkedImages[0]
+	} else {
+		for i, image := range firstPage {
+			wg.Add(1)
+			image := image
+			go func() {
+				defer wg.Done()
+				var res, mediaRespErr = m.Client.GetServices().DownloadMedia(image)
+				if mediaRespErr != nil {
+					return
+				}
+
+				var contentType = res.Header().Get("Content-Type")
+				if strings.Contains(contentType, "audio") {
+					files = append(files, discord.NewFile(fmt.Sprintf("%s.%s", strconv.Itoa(i), "mp3"), "", bytes.NewReader(res.Body())))
+					return
+				}
+
+				if isSpoiler && strings.Contains(contentType, "image") {
+					files = append(files, discord.NewFile(fmt.Sprintf("SPOILER_%s.%s", strconv.Itoa(i), strings.Split(contentType, "/")[1]), "", bytes.NewReader(res.Body())))
+				} else {
+					files = append(files, discord.NewFile(fmt.Sprintf("%s.%s", strconv.Itoa(i), strings.Split(contentType, "/")[1]), "", bytes.NewReader(res.Body())))
+				}
+			}()
+		}
+		wg.Wait()
 	}
-
-	for i, image := range firstPage {
-		wg.Add(1)
-		image := image
-		go func() {
-			defer wg.Done()
-			var res, mediaRespErr = m.Client.GetServices().DownloadMedia(image)
-			if mediaRespErr != nil {
-				return
-			}
-
-			var contentType = res.Header().Get("Content-Type")
-			if strings.Contains(contentType, "audio") {
-				files = append(files, discord.NewFile(fmt.Sprintf("%s.%s", strconv.Itoa(i), "mp3"), "", bytes.NewReader(res.Body())))
-				return
-			}
-
-			if isSpoiler && strings.Contains(contentType, "image") {
-				files = append(files, discord.NewFile(fmt.Sprintf("SPOILER_%s.%s", strconv.Itoa(i), strings.Split(contentType, "/")[1]), "", bytes.NewReader(res.Body())))
-			} else {
-				files = append(files, discord.NewFile(fmt.Sprintf("%s.%s", strconv.Itoa(i), strings.Split(contentType, "/")[1]), "", bytes.NewReader(res.Body())))
-			}
-		}()
-	}
-	wg.Wait()
 
 	// Download Audio
 	if downloadAudio {
@@ -443,29 +444,37 @@ func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *ti
 		SetFooterTextf(paginationMessage).
 		SetDescription(fmt.Sprintf("%s\n\n**❤️ `%s` • 💬 `%s` • ▶️ `%s`**", caption, strconv.Itoa(data.Statistics.DiggCount), strconv.Itoa(data.Statistics.CommentCount), strconv.Itoa(data.Statistics.PlayCount)))
 
-	if !isFill {
-		embed.SetImagef("attachment://%s", files[0].Name)
-	}
-
 	msgBuilder := discord.NewMessageCreateBuilder().
-		AddEmbeds(embed.Build()).
 		SetContentf("**Requested by %s**", author.Mention()).
-		SetFiles(files...).
 		SetMessageReferenceByID(event.MessageID).
 		SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{author.ID}})
+
+	if isFill {
+		msgBuilder.SetFiles(files...)
+	} else {
+		if downloadAudio {
+			msgBuilder.SetFiles(files...)
+		}
+		embed.SetImage(firstPage[0])
+	}
+
+	msgBuilder.SetEmbeds(embed.Build())
 
 	// Append pagination button
 	if len(chunkedImages) > 1 {
 		msgBuilder.SetContainerComponents(
 			discord.NewActionRow().AddComponents(
-				discord.NewSecondaryButton("⬅", fmt.Sprintf("/tiktok_downloader/%s/%s", author.ID.String(), "prev")),
-				discord.NewDangerButton("🗑️", fmt.Sprintf("/tiktok_downloader/%s/%s", author.ID.String(), "delete")),
-				discord.NewSecondaryButton("➡", fmt.Sprintf("/tiktok_downloader/%s/%s", author.ID.String(), "next")),
+				discord.NewSecondaryButton("", fmt.Sprintf("/tiktok_downloader/%s/%s", author.ID.String(), "prev")).
+					WithEmoji(discord.ComponentEmoji{Name: "⏮️"}),
+				discord.NewDangerButton("", fmt.Sprintf("/tiktok_downloader/%s/%s", author.ID.String(), "delete")).
+					WithEmoji(discord.ComponentEmoji{Name: "🗑️"}),
+				discord.NewSecondaryButton("", fmt.Sprintf("/tiktok_downloader/%s/%s", author.ID.String(), "next")).
+					WithEmoji(discord.ComponentEmoji{Name: "⏭️"}),
 			),
 		)
 	}
 
-	// Send messages
+	// Send message
 	msg, msgErr := event.Client().Rest().CreateMessage(event.ChannelID, msgBuilder.Build())
 
 	if msgErr != nil {
@@ -473,8 +482,12 @@ func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *ti
 		return
 	}
 
+	//	Save to redis
 	if len(chunkedImages) > 1 {
-		//	Save to redis
+		if m.Client.Redis().Exists(context.Background(), fmt.Sprintf("image:%s", data.Id)).Val() == 1 {
+			return
+		}
+
 		for _, chunk := range chunkedImages {
 			m.Client.Redis().SAdd(context.Background(), fmt.Sprintf("image:%s", data.Id), chunk)
 		}
