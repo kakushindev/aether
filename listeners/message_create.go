@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/kakushindev/aether/services/tiktok"
+	"github.com/redis/go-redis/v9"
 	"log/slog"
 	url2 "net/url"
 	"regexp"
@@ -482,7 +483,12 @@ func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *ti
 		// Save to redis
 		if m.Client.Redis().Exists(context.Background(), fmt.Sprintf("image:%s", data.Id)).Val() == 0 {
 			for _, chunk := range chunkedImages {
-				m.Client.Redis().SAdd(context.Background(), fmt.Sprintf("image:%s", data.Id), chunk)
+				for i, image := range chunk {
+					m.Client.Redis().ZAdd(context.Background(), fmt.Sprintf("image:%s", data.Id), redis.Z{
+						Score:  float64(i),
+						Member: image,
+					})
+				}
 			}
 			m.Client.Redis().Expire(context.Background(), fmt.Sprintf("image:%s", data.Id), time.Hour*24*14)
 		}

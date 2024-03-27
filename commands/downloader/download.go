@@ -10,6 +10,7 @@ import (
 	"github.com/kakushindev/aether/commands"
 	"github.com/kakushindev/aether/response"
 	"github.com/kakushindev/aether/utils"
+	"github.com/redis/go-redis/v9"
 	"go.openly.dev/pointy"
 	"io"
 	"log/slog"
@@ -121,7 +122,7 @@ func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEv
 		)
 	}
 
-	var images = c.client.Redis().SMembers(context.Background(), fmt.Sprintf("image:%s", awemeId)).Val()
+	var images = c.client.Redis().ZRange(context.Background(), fmt.Sprintf("image:%s", awemeId), 0, -1).Val()
 	var referencedMessageContent string
 
 	if event.Message.MessageReference.MessageID != nil {
@@ -189,7 +190,12 @@ func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEv
 		// Add images and audio to Redis asynchronously
 		go func() {
 			if c.client.Redis().Exists(context.Background(), fmt.Sprintf("image:%s", awemeId)).Val() == 0 {
-				c.client.Redis().SAdd(context.Background(), fmt.Sprintf("image:%s", awemeId), images)
+				for i, image := range images {
+					c.client.Redis().ZAdd(context.Background(), fmt.Sprintf("image:%s", awemeId), redis.Z{
+						Score:  float64(i),
+						Member: image,
+					})
+				}
 				c.client.Redis().Expire(context.Background(), fmt.Sprintf("image:%s", awemeId), time.Hour*24*14)
 			}
 			c.client.Redis().Set(context.Background(), fmt.Sprintf("audio:%s", awemeId), audioUrl, time.Hour*24*14)
