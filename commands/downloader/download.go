@@ -151,7 +151,7 @@ func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEv
 	audioUrl := c.client.Redis().Get(context.Background(), fmt.Sprintf("audio:%s", awemeId)).Val()
 
 	// Re-download missing images
-	if len(images) == 0 || audioUrl == "" {
+	if len(images) == 0 || (audioUrl == "" && downloadAudio) {
 		acknowledged = true
 		_ = event.CreateMessage(
 			discord.NewMessageCreateBuilder().
