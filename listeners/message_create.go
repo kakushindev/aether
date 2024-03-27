@@ -2,7 +2,9 @@ package listeners
 
 import (
 	"bytes"
+	"context"
 	"fmt"
+	"github.com/kakushindev/aether/services/tiktok"
 	"log/slog"
 	url2 "net/url"
 	"regexp"
@@ -249,19 +251,7 @@ firstLoop:
 			parsedData := m.Client.GetServices().GetTikTokClient().ParseRawPost(*postData)
 
 			if parsedData.UrlType == "image" {
-				_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
-					discord.NewMessageCreateBuilder().
-						AddEmbeds(
-							response.CreateEmbed(
-								response.ColorError,
-								pointy.String(fmt.Sprintf("(%s) Slideshow post image is **not supported** as for now.", url)),
-								pointy.Bool(true),
-							).Build(),
-						).
-						SetMessageReferenceByID(event.MessageID).
-						SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{authorId}}).
-						Build(),
-				)
+				m.processTikTokImages(event, parsedData)
 				return
 			}
 
@@ -308,7 +298,7 @@ firstLoop:
 									"%s",
 									author.Mention(),
 									parsedData.Author.UniqueId,
-									url,
+									parsedData.Url,
 									strconv.Itoa(parsedData.Statistics.DiggCount), strconv.Itoa(parsedData.Statistics.CommentCount), strconv.Itoa(parsedData.Statistics.PlayCount),
 									caption,
 									msg.Attachments[0].ProxyURL,
@@ -344,7 +334,7 @@ firstLoop:
 					AddEmbeds(
 						response.CreateEmbed(response.ColorDiscordDark, nil, nil).
 							SetTitlef("**@%s**", parsedData.Author.UniqueId).
-							SetURL(url).
+							SetURL(parsedData.Url).
 							SetDescription(fmt.Sprintf("%s\n\n**❤️ `%s` • 💬 `%s` • ▶️ `%s`**", caption, strconv.Itoa(parsedData.Statistics.DiggCount), strconv.Itoa(parsedData.Statistics.CommentCount), strconv.Itoa(parsedData.Statistics.PlayCount))).
 							Build())
 
@@ -370,4 +360,125 @@ firstLoop:
 
 	wg.Wait()
 	delete(m.userQueue, authorId.String())
+}
+
+func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *tiktok.ParsedData) {
+	var isSpoiler = strings.Contains(event.Message.Content, "--spoiler")
+	var downloadAudio = strings.Contains(event.Message.Content, "--audio")
+	var isFill = strings.Contains(event.Message.Content, "--fill")
+	var files []*discord.File
+	var author = event.Message.Author
+	var caption = utils.EscapeMarkdown(data.Caption, utils.EscapeMarkdownOptions{
+		Bold:              true,
+		BulletedList:      true,
+		CodeBlock:         true,
+		CodeBlockContent:  true,
+		Escape:            true,
+		Heading:           true,
+		InlineCode:        true,
+		InlineCodeContent: true,
+		Italic:            true,
+		MaskedLink:        true,
+		NumberedList:      true,
+		Spoiler:           true,
+		Strikethrough:     true,
+		Underline:         true,
+	})
+
+	var wg sync.WaitGroup
+	var chunkedImages = utils.ChunkSlice(data.ImageData.Images, 9)
+	var firstPage = chunkedImages[0]
+
+	if !isFill {
+		chunkedImages = utils.ChunkSlice(data.ImageData.Images, 1)
+		firstPage = chunkedImages[0]
+	}
+
+	for i, image := range firstPage {
+		wg.Add(1)
+		image := image
+		go func() {
+			defer wg.Done()
+			var res, mediaRespErr = m.Client.GetServices().DownloadMedia(image)
+			if mediaRespErr != nil {
+				return
+			}
+
+			var contentType = res.Header().Get("Content-Type")
+			if strings.Contains(contentType, "audio") {
+				files = append(files, discord.NewFile(fmt.Sprintf("%s.%s", strconv.Itoa(i), "mp3"), "", bytes.NewReader(res.Body())))
+				return
+			}
+
+			if isSpoiler && strings.Contains(contentType, "image") {
+				files = append(files, discord.NewFile(fmt.Sprintf("SPOILER_%s.%s", strconv.Itoa(i), strings.Split(contentType, "/")[1]), "", bytes.NewReader(res.Body())))
+			} else {
+				files = append(files, discord.NewFile(fmt.Sprintf("%s.%s", strconv.Itoa(i), strings.Split(contentType, "/")[1]), "", bytes.NewReader(res.Body())))
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Download Audio
+	if downloadAudio {
+		var res, mediaRespErr = m.Client.GetServices().DownloadMedia(data.Music.PlayUrl.Uri)
+		if mediaRespErr == nil {
+			m.Client.Redis().Set(context.Background(), fmt.Sprintf("audio:%s", data.Id), data.Music.PlayUrl.Uri, time.Hour*24*14)
+			files = append(files, discord.NewFile(fmt.Sprintf("audio.mp3"), "", bytes.NewReader(res.Body())))
+		}
+	}
+
+	var paginationMessage = ""
+	if len(chunkedImages) > 1 {
+		paginationMessage = "Page 1 of " + strconv.Itoa(len(chunkedImages))
+	}
+
+	embed := response.CreateEmbed(response.ColorDiscordDark, nil, nil).
+		SetTitlef(
+			"**@%s (%d images)**",
+			data.Author.UniqueId,
+			len(data.ImageData.Images),
+		).
+		SetURL(data.Url).
+		SetFooterTextf(paginationMessage).
+		SetDescription(fmt.Sprintf("%s\n\n**❤️ `%s` • 💬 `%s` • ▶️ `%s`**", caption, strconv.Itoa(data.Statistics.DiggCount), strconv.Itoa(data.Statistics.CommentCount), strconv.Itoa(data.Statistics.PlayCount)))
+
+	if !isFill {
+		embed.SetImagef("attachment://%s", files[0].Name)
+	}
+
+	msgBuilder := discord.NewMessageCreateBuilder().
+		AddEmbeds(embed.Build()).
+		SetContentf("**Requested by %s**", author.Mention()).
+		SetFiles(files...).
+		SetMessageReferenceByID(event.MessageID).
+		SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{author.ID}})
+
+	// Append pagination button
+	if len(chunkedImages) > 1 {
+		msgBuilder.SetContainerComponents(
+			discord.NewActionRow().AddComponents(
+				discord.NewSecondaryButton("⬅", fmt.Sprintf("/tiktok_downloader/%s/%s", author.ID.String(), "prev")),
+				discord.NewDangerButton("🗑️", fmt.Sprintf("/tiktok_downloader/%s/%s", author.ID.String(), "delete")),
+				discord.NewSecondaryButton("➡", fmt.Sprintf("/tiktok_downloader/%s/%s", author.ID.String(), "next")),
+			),
+		)
+	}
+
+	// Send messages
+	msg, msgErr := event.Client().Rest().CreateMessage(event.ChannelID, msgBuilder.Build())
+
+	if msgErr != nil {
+		slog.Error("failed to send tiktok images", slog.Any("err", msgErr))
+		return
+	}
+
+	if len(chunkedImages) > 1 {
+		//	Save to redis
+		for _, chunk := range chunkedImages {
+			m.Client.Redis().SAdd(context.Background(), fmt.Sprintf("image:%s", data.Id), chunk)
+		}
+
+		m.Client.Redis().Expire(context.Background(), fmt.Sprintf("image:%s", msg.ID.String()), time.Hour*24*14)
+	}
 }
