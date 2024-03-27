@@ -466,8 +466,8 @@ func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *ti
 
 	msgBuilder.SetEmbeds(embed.Build())
 
-	// Append pagination button
 	if len(chunkedImages) > 1 {
+		// Append pagination button
 		msgBuilder.SetContainerComponents(
 			discord.NewActionRow().AddComponents(
 				discord.NewSecondaryButton("", fmt.Sprintf("/tiktok_downloader/%s/%s", author.ID.String(), "prev")).
@@ -478,26 +478,21 @@ func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *ti
 					WithEmoji(discord.ComponentEmoji{Name: "⏭️"}),
 			),
 		)
+
+		// Save to redis
+		if m.Client.Redis().Exists(context.Background(), fmt.Sprintf("image:%s", data.Id)).Val() == 0 {
+			for _, chunk := range chunkedImages {
+				m.Client.Redis().SAdd(context.Background(), fmt.Sprintf("image:%s", data.Id), chunk)
+			}
+			m.Client.Redis().Expire(context.Background(), fmt.Sprintf("image:%s", data.Id), time.Hour*24*14)
+		}
 	}
 
 	// Send message
-	msg, msgErr := event.Client().Rest().CreateMessage(event.ChannelID, msgBuilder.Build())
+	_, msgErr := event.Client().Rest().CreateMessage(event.ChannelID, msgBuilder.Build())
 
 	if msgErr != nil {
 		slog.Error("failed to send tiktok images", slog.Any("err", msgErr))
 		return
-	}
-
-	//	Save to redis
-	if len(chunkedImages) > 1 {
-		if m.Client.Redis().Exists(context.Background(), fmt.Sprintf("image:%s", data.Id)).Val() == 1 {
-			return
-		}
-
-		for _, chunk := range chunkedImages {
-			m.Client.Redis().SAdd(context.Background(), fmt.Sprintf("image:%s", data.Id), chunk)
-		}
-
-		m.Client.Redis().Expire(context.Background(), fmt.Sprintf("image:%s", msg.ID.String()), time.Hour*24*14)
 	}
 }
