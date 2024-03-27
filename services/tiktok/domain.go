@@ -1,6 +1,8 @@
 package tiktok
 
 type ParsedData struct {
+	Id         string           `json:"id"`
+	Url        string           `json:"url"`
 	Caption    string           `json:"caption"`
 	CreateTime int64            `json:"create_time"`
 	Author     AuthorData       `json:"author"`
