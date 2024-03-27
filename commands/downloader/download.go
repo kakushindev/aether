@@ -64,6 +64,7 @@ func (c *downloadCommand) OverrideRouter(h *handler.Mux) {
 }
 
 func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEvent) error {
+	acknowledged := false
 	var authorId = event.Variables["authorId"]
 	var buttonType = event.Variables["type"]
 
@@ -153,6 +154,19 @@ func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEv
 
 	// Re-download missing images
 	if len(images) == 0 || audioUrl == "" {
+		acknowledged = true
+		_ = event.CreateMessage(
+			discord.NewMessageCreateBuilder().
+				SetEmbeds(
+					response.CreateEmbed(
+						response.ColorInfo,
+						pointy.String("Revalidating images. Please wait."),
+						pointy.Bool(true),
+					).Build(),
+				).
+				SetFlags(discord.MessageFlagEphemeral).
+				Build(),
+		)
 		postData, err := c.client.GetServices().GetTikTokClient().ResolvePost(awemeId)
 		guild, _ := event.Guild()
 		slog.Info(fmt.Sprintf("revalidating %s images for @%s in %s", awemeId, event.Message.Author.Username, guild.Name))
@@ -204,21 +218,29 @@ func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEv
 
 			var files []*discord.File
 
-			if !isFill {
+			if isFill {
+				files = c.downloadTikTokMedia(chunkedImages[currentPage], isSpoiler, downloadAudio)
+			} else {
 				embed.Image = &discord.EmbedResource{URL: chunkedImages[currentPage][0]}
 				if downloadAudio {
-					files = c.downloadTikTokMedia([]string{audioUrl}, isSpoiler)
+					files = c.downloadTikTokMedia([]string{audioUrl}, isSpoiler, true)
 				}
-			} else {
-				files = c.downloadTikTokMedia(chunkedImages[currentPage], isSpoiler)
 			}
 
-			return event.UpdateMessage(
-				discord.NewMessageUpdateBuilder().
-					SetFiles(files...).
-					SetEmbeds(embed).
-					SetContent(event.Message.Content).
-					Build())
+			updatedMsg := discord.NewMessageUpdateBuilder().
+				SetEmbeds(embed).
+				SetContent(event.Message.Content)
+
+			updatedMsg.SetFiles(files...)
+
+			if acknowledged {
+				_, err = event.Client().Rest().UpdateMessage(
+					event.Channel().ID(), event.Message.ID, updatedMsg.Build(),
+				)
+				return err
+			} else {
+				return event.UpdateMessage(updatedMsg.Build())
+			}
 		}
 	case "next":
 		{
@@ -234,21 +256,30 @@ func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEv
 			}
 
 			var files []*discord.File
-			if !isFill {
+
+			if isFill {
+				files = c.downloadTikTokMedia(chunkedImages[currentPage], isSpoiler, downloadAudio)
+			} else {
 				embed.Image = &discord.EmbedResource{URL: chunkedImages[currentPage][0]}
 				if downloadAudio {
-					files = c.downloadTikTokMedia([]string{audioUrl}, isSpoiler)
+					files = c.downloadTikTokMedia([]string{audioUrl}, isSpoiler, true)
 				}
-			} else {
-				files = c.downloadTikTokMedia(chunkedImages[currentPage], isSpoiler)
 			}
 
-			return event.UpdateMessage(
-				discord.NewMessageUpdateBuilder().
-					SetFiles(files...).
-					SetEmbeds(embed).
-					SetContent(event.Message.Content).
-					Build())
+			updatedMsg := discord.NewMessageUpdateBuilder().
+				SetEmbeds(embed).
+				SetContent(event.Message.Content)
+
+			updatedMsg.SetFiles(files...)
+
+			if acknowledged {
+				_, err = event.Client().Rest().UpdateMessage(
+					event.Channel().ID(), event.Message.ID, updatedMsg.Build(),
+				)
+				return err
+			} else {
+				return event.UpdateMessage(updatedMsg.Build())
+			}
 		}
 	case "delete":
 		{
@@ -258,7 +289,7 @@ func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEv
 	return nil
 }
 
-func (c *downloadCommand) downloadTikTokMedia(images []string, isSpoiler bool) []*discord.File {
+func (c *downloadCommand) downloadTikTokMedia(images []string, isSpoiler bool, hasAudio bool) []*discord.File {
 	var files []*discord.File
 	var wg sync.WaitGroup
 	for i, image := range images {
@@ -274,7 +305,7 @@ func (c *downloadCommand) downloadTikTokMedia(images []string, isSpoiler bool) [
 			contentType := res.Header().Get("Content-Type")
 
 			// Audio must be the last file
-			if i == len(images)-1 {
+			if i == len(images)-1 && hasAudio {
 				contentType = "audio/mp3"
 				files = append(files, discord.NewFile(fmt.Sprintf("audio.%s", strings.Split(contentType, "/")[1]), "", bytes.NewReader(res.Body())))
 				return
