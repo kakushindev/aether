@@ -7,6 +7,7 @@ import (
 	"github.com/disgoorg/disgo/handler"
 	"github.com/kakushindev/aether/config"
 	"github.com/kakushindev/aether/services"
+	"github.com/redis/go-redis/v9"
 )
 
 type Client interface {
@@ -14,6 +15,7 @@ type Client interface {
 	GetConfig() config.Config
 	GetHandler() *handler.Mux
 	GetServices() services.Services
+	Redis() *redis.Client
 	Start(context context.Context) error
 	SyncCommands(cmd []discord.ApplicationCommandCreate) error
 }
@@ -24,4 +26,5 @@ type clientImpl struct {
 	handler  *handler.Mux
 	services services.Services
 	started  *bool
+	redis    *redis.Client
 }

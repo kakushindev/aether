@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"github.com/redis/go-redis/v9"
 	"log/slog"
 
 	"github.com/disgoorg/disgo"
@@ -32,6 +33,8 @@ func (c clientImpl) GetHandler() *handler.Mux {
 func (c clientImpl) GetServices() services.Services {
 	return c.services
 }
+
+func (c clientImpl) Redis() *redis.Client { return c.redis }
 
 func (c clientImpl) Start(context context.Context) (err error) {
 	if c.started != nil {
@@ -90,6 +93,12 @@ func NewClient() (client Client, err error) {
 		config:   conf,
 		handler:  h,
 		services: services.NewServices(resty.New(), &conf.BoostedServerWebhook),
+		redis: redis.NewClient(&redis.Options{
+			Addr:     conf.RedisConfig.Addr,
+			Username: conf.RedisConfig.Username,
+			Password: conf.RedisConfig.Password,
+			DB:       conf.RedisConfig.DB,
+		}),
 	}
 
 	return
