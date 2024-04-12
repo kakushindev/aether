@@ -230,7 +230,7 @@ firstLoop:
 				return
 			}
 
-			postData, respErr := m.Client.GetServices().GetTikTokClient().ResolvePost(postId)
+			postData, respErr := m.Client.GetServices().GetTikTokClient().FetchPost(postId)
 
 			if respErr != nil {
 				_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
@@ -249,113 +249,11 @@ firstLoop:
 				return
 			}
 
-			parsedData := m.Client.GetServices().GetTikTokClient().ParseRawPost(*postData)
-
-			if parsedData.UrlType == "image" {
-				m.processTikTokImages(event, parsedData)
+			if postData.UrlType == "image" {
+				m.processTikTokImages(event, postData)
 				return
 			}
 
-			candidates := []string{
-				parsedData.VideoData.HDVideoURL,
-				parsedData.VideoData.VideoURL,
-			}
-
-			for _, url := range candidates {
-				res, mediaRespErr := m.Client.GetServices().DownloadMedia(url)
-
-				if mediaRespErr != nil {
-					continue
-				}
-
-				caption := utils.EscapeMarkdown(parsedData.Caption, utils.EscapeMarkdownOptions{
-					Bold:              true,
-					BulletedList:      true,
-					CodeBlock:         true,
-					CodeBlockContent:  true,
-					Escape:            true,
-					Heading:           true,
-					InlineCode:        true,
-					InlineCodeContent: true,
-					Italic:            true,
-					MaskedLink:        true,
-					NumberedList:      true,
-					Spoiler:           true,
-					Strikethrough:     true,
-					Underline:         true,
-				})
-
-				if m.Client.GetServices().IsMediaTooLarge(guild, res.Body()) {
-					if msg, boostErr := m.Client.GetServices().SendMediaToWebhook(
-						discord.NewFile(fmt.Sprintf("%s.mp4", postId), "", bytes.NewReader(res.Body())),
-						guild,
-						author); boostErr == nil {
-						_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
-							discord.NewMessageCreateBuilder().
-								SetContentf("**Requested by %s**\n"+
-									"### **[@%s](<%s>)**\n"+
-									"> **❤️ `%s` • 💬 `%s` • ▶️ `%s`**\n"+
-									"> %s\n"+
-									"%s",
-									author.Mention(),
-									parsedData.Author.UniqueId,
-									parsedData.Url,
-									strconv.Itoa(parsedData.Statistics.DiggCount), strconv.Itoa(parsedData.Statistics.CommentCount), strconv.Itoa(parsedData.Statistics.PlayCount),
-									caption,
-									msg.Attachments[0].ProxyURL,
-								).
-								SetMessageReferenceByID(event.MessageID).
-								SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{authorId}}).
-								Build(),
-						)
-						return
-					} else {
-						_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
-							discord.NewMessageCreateBuilder().
-								AddEmbeds(
-									response.CreateEmbed(
-										response.ColorError,
-										pointy.String(fmt.Sprintf("(%s) The file is too big to be sent. Consider boosting this server", url)),
-										pointy.Bool(true),
-									).Build(),
-								).
-								SetMessageReferenceByID(event.MessageID).
-								SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{authorId}}).
-								Build(),
-						)
-						return
-					}
-				}
-
-				msg := discord.NewMessageCreateBuilder().
-					SetFiles(discord.NewFile(fmt.Sprintf("%s.mp4", postId), "", bytes.NewReader(res.Body()))).
-					SetContentf("**Requested by %s**", author.Mention()).
-					SetMessageReferenceByID(event.MessageID).
-					SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{authorId}}).
-					AddEmbeds(
-						response.CreateEmbed(response.ColorDiscordDark, nil, nil).
-							SetTitlef("**@%s**", parsedData.Author.UniqueId).
-							SetURL(parsedData.Url).
-							SetDescription(fmt.Sprintf("%s\n\n**❤️ `%s` • 💬 `%s` • ▶️ `%s`**", caption, strconv.Itoa(parsedData.Statistics.DiggCount), strconv.Itoa(parsedData.Statistics.CommentCount), strconv.Itoa(parsedData.Statistics.PlayCount))).
-							Build())
-
-				_, _ = event.Client().Rest().CreateMessage(event.ChannelID, msg.Build())
-				return
-			}
-
-			_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
-				discord.NewMessageCreateBuilder().
-					AddEmbeds(
-						response.CreateEmbed(
-							response.ColorError,
-							pointy.String(fmt.Sprintf("(%s) Failed to download the video", url)),
-							pointy.Bool(true),
-						).Build(),
-					).
-					SetMessageReferenceByID(event.MessageID).
-					SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{authorId}}).
-					Build(),
-			)
 		}()
 	}
 
@@ -363,6 +261,79 @@ firstLoop:
 	delete(m.userQueue, authorId.String())
 }
 
+func (m messageCreate) processTikTokVideos(event *events.MessageCreate, data *tiktok.ParsedData) {
+	author := event.Message.Author
+	authorId := author.ID
+	guild, _ := event.Guild()
+
+	candidates := []string{
+		data.VideoData.HDVideoURL,
+		data.VideoData.VideoURL,
+	}
+
+	for _, url := range candidates {
+		res, mediaRespErr := m.Client.GetServices().DownloadMedia(url)
+
+		if mediaRespErr != nil {
+			continue
+		}
+
+		if m.Client.GetServices().IsMediaTooLarge(guild, res.Body()) {
+			if msg, boostErr := m.Client.GetServices().SendMediaToWebhook(
+				discord.NewFile(fmt.Sprintf("%s.mp4", data.Id), "", bytes.NewReader(res.Body())),
+				guild,
+				author); boostErr == nil {
+				_, _ = event.Client().Rest().CreateMessage(event.ChannelID, m.Client.GetServices().GetTikTokClient().ToReadableMessage(
+					tiktok.ToReadableMessageOpts{
+						Author:           author,
+						AttachmentUrl:    &msg.Attachments[0].URL,
+						Data:             data,
+						MessageReference: event.MessageID,
+					}).Build(),
+				)
+				return
+			} else {
+				_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
+					discord.NewMessageCreateBuilder().
+						AddEmbeds(
+							response.CreateEmbed(
+								response.ColorError,
+								pointy.String(fmt.Sprintf("(%s) The file is too big to be sent. Consider boosting this server", url)),
+								pointy.Bool(true),
+							).Build(),
+						).
+						SetMessageReferenceByID(event.MessageID).
+						SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{authorId}}).
+						Build(),
+				)
+				return
+			}
+		}
+		_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
+			m.Client.GetServices().GetTikTokClient().ToReadableMessage(
+				tiktok.ToReadableMessageOpts{
+					Author:           author,
+					File:             discord.NewFile(fmt.Sprintf("%s.mp4", data.Id), "", bytes.NewReader(res.Body())),
+					Data:             data,
+					MessageReference: event.MessageID,
+				}).Build())
+		return
+	}
+
+	_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
+		discord.NewMessageCreateBuilder().
+			AddEmbeds(
+				response.CreateEmbed(
+					response.ColorError,
+					pointy.String(fmt.Sprintf("(%s) Failed to download the video", data.Url)),
+					pointy.Bool(true),
+				).Build(),
+			).
+			SetMessageReferenceByID(event.MessageID).
+			SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{authorId}}).
+			Build(),
+	)
+}
 func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *tiktok.ParsedData) {
 	var isSpoiler = strings.Contains(event.Message.Content, "--spoiler")
 	var downloadAudio = strings.Contains(event.Message.Content, "--audio")

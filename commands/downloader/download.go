@@ -2,7 +2,6 @@ package downloader
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/handler"
@@ -10,15 +9,12 @@ import (
 	"github.com/kakushindev/aether/commands"
 	"github.com/kakushindev/aether/response"
 	"github.com/kakushindev/aether/utils"
-	"github.com/redis/go-redis/v9"
 	"go.openly.dev/pointy"
 	"io"
-	"log/slog"
 	url2 "net/url"
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 )
 
 type downloadCommand struct {
@@ -65,7 +61,6 @@ func (c *downloadCommand) OverrideRouter(h *handler.Mux) {
 }
 
 func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEvent) error {
-	acknowledged := false
 	var authorId = event.Variables["authorId"]
 	var buttonType = event.Variables["type"]
 
@@ -122,7 +117,23 @@ func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEv
 		)
 	}
 
-	var images = c.client.Redis().ZRange(context.Background(), fmt.Sprintf("image:%s", awemeId), 0, -1).Val()
+	awemeData, err := c.client.GetServices().GetTikTokClient().FetchPost(awemeId)
+	if err != nil {
+		return event.CreateMessage(
+			discord.NewMessageCreateBuilder().
+				SetEmbeds(
+					response.CreateEmbed(
+						response.ColorError,
+						pointy.String("Failed to obtain post data"),
+						pointy.Bool(true),
+					).Build(),
+				).
+				SetFlags(discord.MessageFlagEphemeral).
+				Build(),
+		)
+	}
+
+	var images = awemeData.ImageData.Images
 	var referencedMessageContent string
 
 	if event.Message.MessageReference.MessageID != nil {
@@ -132,78 +143,11 @@ func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEv
 		}
 	}
 
-	var isSpoiler = false
-	var downloadAudio = false
-	var isFill = false
-
-	if strings.Contains(referencedMessageContent, "--fill") || strings.Contains(referencedMessageContent, "--max") {
-		isFill = true
-	}
-
-	if strings.Contains(referencedMessageContent, "--spoiler") {
-		isSpoiler = true
-	}
-
-	if strings.Contains(referencedMessageContent, "--audio") {
-		downloadAudio = true
-	}
-
-	audioUrl := c.client.Redis().Get(context.Background(), fmt.Sprintf("audio:%s", awemeId)).Val()
-
-	// Re-download missing images
-	if len(images) == 0 || (audioUrl == "" && downloadAudio) {
-		acknowledged = true
-		_ = event.CreateMessage(
-			discord.NewMessageCreateBuilder().
-				SetEmbeds(
-					response.CreateEmbed(
-						response.ColorInfo,
-						pointy.String("Revalidating images. Please wait."),
-						pointy.Bool(true),
-					).Build(),
-				).
-				SetFlags(discord.MessageFlagEphemeral).
-				Build(),
-		)
-		postData, err := c.client.GetServices().GetTikTokClient().ResolvePost(awemeId)
-		guild, _ := event.Guild()
-		slog.Info(fmt.Sprintf("revalidating %s's images in %s", awemeId, guild.Name))
-		if err != nil {
-			_, err = event.CreateFollowupMessage(
-				discord.NewMessageCreateBuilder().
-					SetEmbeds(
-						response.CreateEmbed(
-							response.ColorError,
-							pointy.String("Failed to re-download post data"),
-							pointy.Bool(true),
-						).Build(),
-					).
-					SetFlags(discord.MessageFlagEphemeral).
-					Build(),
-			)
-			return err
-		}
-
-		parsedData := c.client.GetServices().GetTikTokClient().ParseRawPost(*postData)
-		audioUrl = parsedData.Music.PlayUrl.Uri
-		images = append(images, parsedData.ImageData.Images...)
-		// Add images and audio to Redis asynchronously
-		go func() {
-			if c.client.Redis().Exists(context.Background(), fmt.Sprintf("image:%s", awemeId)).Val() == 0 {
-				for i, image := range images {
-					c.client.Redis().ZAdd(context.Background(), fmt.Sprintf("image:%s", awemeId), redis.Z{
-						Score:  float64(i),
-						Member: image,
-					})
-				}
-				c.client.Redis().Expire(context.Background(), fmt.Sprintf("image:%s", awemeId), time.Hour*24*14)
-			}
-			c.client.Redis().Set(context.Background(), fmt.Sprintf("audio:%s", awemeId), audioUrl, time.Hour*24*14)
-		}()
-	}
+	var isSpoiler = strings.Contains(referencedMessageContent, "--spoiler")
+	var downloadAudio = strings.Contains(referencedMessageContent, "--audio")
+	var isFill = strings.Contains(referencedMessageContent, "--fill") || strings.Contains(referencedMessageContent, "--max")
 
 	chunkedImages := utils.ChunkSlice(images, 9)
-
 	if !isFill {
 		chunkedImages = utils.ChunkSlice(images, 1)
 	}
@@ -215,7 +159,7 @@ func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEv
 			currentPage = ((currentPage % totalPage) + totalPage) % totalPage
 
 			if downloadAudio {
-				chunkedImages[currentPage] = append(chunkedImages[currentPage], audioUrl)
+				chunkedImages[currentPage] = append(chunkedImages[currentPage], awemeData.Music.PlayUrl.Uri)
 			}
 
 			embed.Footer = &discord.EmbedFooter{
@@ -229,7 +173,7 @@ func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEv
 			} else {
 				embed.Image = &discord.EmbedResource{URL: chunkedImages[currentPage][0]}
 				if downloadAudio {
-					files = c.downloadTikTokMedia([]string{audioUrl}, isSpoiler, true)
+					files = c.downloadTikTokMedia([]string{awemeData.Music.PlayUrl.Uri}, isSpoiler, true)
 				}
 			}
 
@@ -239,14 +183,7 @@ func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEv
 
 			updatedMsg.SetFiles(files...)
 
-			if acknowledged {
-				_, err = event.Client().Rest().UpdateMessage(
-					event.Channel().ID(), event.Message.ID, updatedMsg.Build(),
-				)
-				return err
-			} else {
-				return event.UpdateMessage(updatedMsg.Build())
-			}
+			return event.UpdateMessage(updatedMsg.Build())
 		}
 	case "next":
 		{
@@ -254,7 +191,7 @@ func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEv
 			currentPage = ((currentPage % totalPage) + totalPage) % totalPage
 
 			if downloadAudio {
-				chunkedImages[currentPage] = append(chunkedImages[currentPage], audioUrl)
+				chunkedImages[currentPage] = append(chunkedImages[currentPage], awemeData.Music.PlayUrl.Uri)
 			}
 
 			embed.Footer = &discord.EmbedFooter{
@@ -268,7 +205,7 @@ func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEv
 			} else {
 				embed.Image = &discord.EmbedResource{URL: chunkedImages[currentPage][0]}
 				if downloadAudio {
-					files = c.downloadTikTokMedia([]string{audioUrl}, isSpoiler, true)
+					files = c.downloadTikTokMedia([]string{awemeData.Music.PlayUrl.Uri}, isSpoiler, true)
 				}
 			}
 
@@ -278,14 +215,7 @@ func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEv
 
 			updatedMsg.SetFiles(files...)
 
-			if acknowledged {
-				_, err = event.Client().Rest().UpdateMessage(
-					event.Channel().ID(), event.Message.ID, updatedMsg.Build(),
-				)
-				return err
-			} else {
-				return event.UpdateMessage(updatedMsg.Build())
-			}
+			return event.UpdateMessage(updatedMsg.Build())
 		}
 	case "delete":
 		{

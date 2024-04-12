@@ -1,5 +1,18 @@
 package tiktok
 
+import (
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/snowflake/v2"
+)
+
+type ToReadableMessageOpts struct {
+	Author           discord.User
+	AttachmentUrl    *string
+	File             *discord.File
+	MessageReference snowflake.ID
+	Data             *ParsedData
+}
+
 type ParsedData struct {
 	Id         string           `json:"id"`
 	Url        string           `json:"url"`

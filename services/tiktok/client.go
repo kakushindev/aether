@@ -1,11 +1,21 @@
 package tiktok
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/corpix/uarand"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/snowflake/v2"
 	"github.com/dlclark/regexp2"
 	"github.com/go-resty/resty/v2"
+	"github.com/kakushindev/aether/response"
+	"github.com/kakushindev/aether/utils"
+	"github.com/redis/go-redis/v9"
+	"log/slog"
+	"strconv"
+	"time"
 )
 
 var MobilePattern = regexp2.MustCompile(`^(?:https?:\/\/)?(?:vm|vt|www).tiktok.com\/(?:t\/\w+|\w+)`, 0)
@@ -20,10 +30,119 @@ type Client interface {
 	ParseRawPost(raw RawAweme) *ParsedData
 	// IsTikTokPost checks if the given url is a TikTok post
 	IsTikTokPost(url string) bool
+	// FetchPost fetches the post data from the given url (from cache if available)
+	FetchPost(awemeId string) (*ParsedData, error)
+	// CachePost caches the given post
+	CachePost(data ParsedData) error
+	// CachedPost returns the cached post
+	CachedPost(awemeId string) (*ParsedData, error)
+	// ToReadableMessage formats the media content to readable message
+	ToReadableMessage(opts ToReadableMessageOpts) *discord.MessageCreateBuilder
 }
 
 type tiktokClient struct {
 	client *resty.Client
+	redis  *redis.Client
+}
+
+func (t *tiktokClient) ToReadableMessage(opts ToReadableMessageOpts) *discord.MessageCreateBuilder {
+	data := opts.Data
+	var baseMessage = discord.NewMessageCreateBuilder().
+		SetMessageReferenceByID(opts.MessageReference).
+		SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{opts.Author.ID}})
+
+	caption := utils.EscapeMarkdown(data.Caption, utils.EscapeMarkdownOptions{
+		Bold:              true,
+		BulletedList:      true,
+		CodeBlock:         true,
+		CodeBlockContent:  false,
+		Escape:            true,
+		Heading:           true,
+		InlineCode:        true,
+		InlineCodeContent: false,
+		Italic:            true,
+		MaskedLink:        true,
+		NumberedList:      true,
+		Spoiler:           true,
+		Strikethrough:     true,
+		Underline:         true,
+	})
+
+	if opts.AttachmentUrl == nil && opts.File != nil {
+		return baseMessage.
+			SetFiles(opts.File).
+			SetContentf("**Requested by %s**", opts.Author.Mention()).
+			AddEmbeds(
+				response.CreateEmbed(response.ColorDiscordDark, nil, nil).
+					SetTitlef("**@%s**", data.Author.UniqueId).
+					SetURL(data.Url).
+					SetDescription(fmt.Sprintf("%s\n\n**❤️ `%s` • 💬 `%s` • ▶️ `%s`**", caption, strconv.Itoa(data.Statistics.DiggCount), strconv.Itoa(data.Statistics.CommentCount), strconv.Itoa(data.Statistics.PlayCount))).
+					Build())
+	}
+
+	return baseMessage.
+		SetContentf("**Requested by %s**\n"+
+			"### **[@%s](<%s>)**\n"+
+			"> **❤️ `%s` • 💬 `%s` • ▶️ `%s`**\n"+
+			"> %s\n"+
+			"%s",
+			opts.Author.Mention(),
+			data.Author.UniqueId,
+			data.Url,
+			strconv.Itoa(data.Statistics.DiggCount), strconv.Itoa(data.Statistics.CommentCount), strconv.Itoa(data.Statistics.PlayCount),
+			caption,
+			opts.Author,
+		)
+}
+
+func (t *tiktokClient) FetchPost(awemeId string) (*ParsedData, error) {
+	if cachedData, err := t.CachedPost(awemeId); err == nil && cachedData != nil {
+		return cachedData, nil
+	}
+
+	rawData, err := t.ResolvePost(awemeId)
+	if err != nil {
+		return nil, err
+	}
+
+	parsedData := t.ParseRawPost(*rawData)
+	if err := t.CachePost(*parsedData); err != nil {
+		slog.Error("failed to cache post", slog.Any("error", err))
+		return nil, err
+	}
+
+	return parsedData, nil
+}
+
+func redisTikTokKey(awemeId string) string {
+	return fmt.Sprintf("tiktok:%s", awemeId)
+}
+
+func (t *tiktokClient) CachePost(data ParsedData) (err error) {
+	if t.redis.Exists(context.Background(), redisTikTokKey(data.Id)).Val() == 1 {
+		return nil
+	}
+
+	if jsonData, err := json.Marshal(data); err == nil {
+		return t.redis.Set(context.Background(), redisTikTokKey(data.Id), string(jsonData), time.Hour*24*14).Err()
+	}
+
+	return
+}
+
+func (t *tiktokClient) CachedPost(awemeId string) (*ParsedData, error) {
+	if t.redis.Exists(context.Background(), redisTikTokKey(awemeId)).Val() == 0 {
+		return nil, nil
+	}
+
+	if data, err := t.redis.Get(context.Background(), redisTikTokKey(awemeId)).Result(); err == nil {
+		var parsedData ParsedData
+		if err := json.Unmarshal([]byte(data), &parsedData); err == nil {
+			return &parsedData, nil
+		}
+	}
+
+	return nil, errors.New("failed to parse cached data")
 }
 
 func (t *tiktokClient) IsTikTokPost(url string) bool {
@@ -179,6 +298,6 @@ func (t *tiktokClient) ParseRawPost(data RawAweme) (parsedData *ParsedData) {
 	return
 }
 
-func NewTikTokService(restyClient *resty.Client) Client {
-	return &tiktokClient{restyClient}
+func NewTikTokService(restyClient *resty.Client, redis *redis.Client) Client {
+	return &tiktokClient{restyClient, redis}
 }

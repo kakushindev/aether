@@ -10,6 +10,7 @@ import (
 	"github.com/kakushindev/aether/config"
 	"github.com/kakushindev/aether/services/tiktok"
 	"github.com/kakushindev/aether/services/youtube"
+	"github.com/redis/go-redis/v9"
 )
 
 var fileSizeLimit = []int64{
@@ -68,10 +69,10 @@ func (s services) GetTikTokClient() tiktok.Client {
 	return s.tiktokClient
 }
 
-func NewServices(resty *resty.Client, webhook *config.BoostedServerWebhook) Services {
+func NewServices(resty *resty.Client, webhook *config.BoostedServerWebhook, redis *redis.Client) Services {
 	return &services{
 		httpClient:     resty,
-		tiktokClient:   tiktok.NewTikTokService(resty),
+		tiktokClient:   tiktok.NewTikTokService(resty, redis),
 		boostedWebhook: webhook,
 		youtubeClient:  youtube.NewYouTubeClient(resty),
 	}

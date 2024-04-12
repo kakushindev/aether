@@ -88,17 +88,19 @@ func NewClient() (client Client, err error) {
 		return
 	}
 
+	var redisClient = redis.NewClient(&redis.Options{
+		Addr:     conf.RedisConfig.Addr,
+		Username: conf.RedisConfig.Username,
+		Password: conf.RedisConfig.Password,
+		DB:       conf.RedisConfig.DB,
+	})
+
 	client = &clientImpl{
 		instance: botClient,
 		config:   conf,
 		handler:  h,
-		services: services.NewServices(resty.New(), &conf.BoostedServerWebhook),
-		redis: redis.NewClient(&redis.Options{
-			Addr:     conf.RedisConfig.Addr,
-			Username: conf.RedisConfig.Username,
-			Password: conf.RedisConfig.Password,
-			DB:       conf.RedisConfig.DB,
-		}),
+		services: services.NewServices(resty.New(), &conf.BoostedServerWebhook, redisClient),
+		redis:    redisClient,
 	}
 
 	return
