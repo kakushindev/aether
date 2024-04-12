@@ -1,6 +1,7 @@
 package instagram
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,8 @@ import (
 	"github.com/redis/go-redis/v9"
 	"go.openly.dev/pointy"
 	"log/slog"
+	"net/http"
+	"strings"
 	"time"
 )
 
@@ -57,19 +60,41 @@ func (i *instagramClient) CreatePaginationComponents(authorId string, currentPag
 	)
 }
 func (i *instagramClient) ResolvePost(id string) (raw *RawResponse, err error) {
+	rawCookies := strings.Join(i.redis.SMembers(context.Background(), "instagram:cookies").Val(), ";")
+	rawRequest := fmt.Sprintf("GET / HTTP/1.0\r\nCookie: %s\r\n\r\n", rawCookies)
+	newReq, err := http.ReadRequest(bufio.NewReader(strings.NewReader(rawRequest)))
+	wwwClaim := i.redis.Get(context.Background(), "instagram:www-claim").Val()
+	headers := map[string]string{
+		"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.9",
+		"Accept-Language":           "en-US,en;q=0.9,en;q=0.8",
+		"accept-encoding":           "gzip, deflate, br",
+		"Referer":                   fmt.Sprintf("https://www.instagram.com/p/%s/", id),
+		"Sec-Fetch-Mode":            "cors",
+		"Sec-Fetch-Dest":            "empty",
+		"Sec-Fetch-Site":            "same-origin",
+		"upgrade-insecure-requests": "1",
+		"x-requested-with":          "XMLHttpRequest",
+		"Connection":                "close",
+		"X-Ig-App-Id":               "936619743392459",
+		"X-Asbd-Id":                 "129477",
+		"User-Agent":                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/118.0.0.0 Safari/537.36",
+	}
+
+	if wwwClaim != "" {
+		headers["x-ig-www-claim"] = wwwClaim
+	}
+
+	if csrfCookie, err := newReq.Cookie("csrftoken"); err == nil {
+		headers["x-csrftoken"] = csrfCookie.Value
+	}
+
 	response, err := i.client.R().
-		SetHeaders(map[string]string{
-			"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
-			"Accept-Language": "en-US,en;q=0.9",
-			"Referer":         fmt.Sprintf("https://www.instagram.com/p/%s/", id),
-			"Sec-Fetch-Mode":  "navigate",
-			"Connection":      "close",
-			"User-Agent":      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/118.0.0.0 Safari/537.36",
-		}).
+		SetHeaders(headers).
+		SetCookies(newReq.Cookies()).
 		SetResult(&RawResponse{}).
 		SetQueryParams(map[string]string{
 			"query_hash": "b3055c01b4b222b8a47dc12b090e4e64",
-			"variables":  fmt.Sprintf(`{"shortcode": "%s"}`, id),
+			"variables":  fmt.Sprintf(`{"shortcode": "%s", "child_comment_count": 3, "fetch_comment_count": 40, "has_threaded_comments": true, "parent_comment_count": 24}`, id),
 		}).
 		Get("https://www.instagram.com/graphql/query/")
 
@@ -79,6 +104,18 @@ func (i *instagramClient) ResolvePost(id string) (raw *RawResponse, err error) {
 
 	if response.StatusCode() != 200 {
 		return nil, errors.New(fmt.Sprintf("received non-200 status code: %d", response.StatusCode()))
+	}
+
+	if response.Cookies() != nil {
+		cookies := response.Cookies()
+		for _, cookie := range cookies {
+			// Set cookies in sets
+			i.redis.SAdd(context.Background(), "instagram:cookies", cookie.String())
+		}
+	}
+
+	if wwwClaim := response.Header().Get("X-Ig-Set-Www-Claim"); wwwClaim != "" {
+		i.redis.Set(context.Background(), "instagram:www-claim", wwwClaim, time.Hour*24)
 	}
 
 	raw = response.Result().(*RawResponse)
