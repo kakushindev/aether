@@ -4,8 +4,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/icza/gox/gox"
+	"github.com/kakushindev/aether/services/instagram"
 	"github.com/kakushindev/aether/services/tiktok"
-	"github.com/redis/go-redis/v9"
 	"log/slog"
 	url2 "net/url"
 	"regexp"
@@ -32,6 +33,10 @@ type messageCreate struct {
 	userQueue map[string]bool
 }
 
+func NewMessageCreate(client client.Client) MessageCreate {
+	return &messageCreate{Client: client, userQueue: map[string]bool{}}
+}
+
 func (m messageCreate) OnEvent(event *events.MessageCreate) {
 	if event.Message.Author.Bot {
 		return
@@ -42,7 +47,15 @@ func (m messageCreate) OnEvent(event *events.MessageCreate) {
 	}
 
 	ch, _ := event.Channel()
-	botMember, _ := event.Client().Caches().Member(*event.GuildID, event.Client().ID())
+	author := event.Message.Author
+	authorId := author.ID
+	guild, _ := event.Guild()
+	botMember, ok := event.Client().Caches().Member(*event.GuildID, event.Client().ID())
+	if !ok {
+		slog.Warn("failed to get bot member from cache")
+		return
+	}
+
 	botPerms := event.Client().Caches().MemberPermissionsInChannel(ch, botMember)
 	if botPerms.
 		Missing(discord.PermissionSendMessages, discord.PermissionAttachFiles, discord.PermissionEmbedLinks) {
@@ -50,60 +63,364 @@ func (m messageCreate) OnEvent(event *events.MessageCreate) {
 	}
 
 	rxStrict := xurls.Strict()
-	url := rxStrict.FindString(event.Message.Content)
+	allUrls := rxStrict.FindAllString(event.Message.Content, -1)
+	var tiktokUrls []string
+	var instagramUrls []string
 
-	if m.Client.GetServices().GetTikTokClient().IsTikTokPost(url) {
-		processTiktok(&m, event)
+	if len(allUrls) > 0 && regexp.MustCompile(`^http(s)?:\/\/(twitter)|(x)\.com\/(?:#!\/)?(\w+)\/status(es)?\/(\d+)`).MatchString(allUrls[0]) {
+		m.processTwitter(event, allUrls[0])
 		return
 	}
 
-	if regexp.MustCompile(`(?:https?:\/\/)(?:www\.)?instagram\.com\/(?:p|reel)\/([^/?#&]+).*`).MatchString(url) {
-		processInstagram(&m, event, url)
-		return
+urlCheckLoop:
+	for _, url := range allUrls {
+		if m.Client.GetServices().InstagramClient().IsInstagramPost(url) {
+			if len(instagramUrls) > m.Client.GetConfig().MaxInstagramUrlPerMessage {
+				continue
+			}
+
+			// Check dupe
+			for _, igUrl := range instagramUrls {
+				if igUrl == url {
+					continue urlCheckLoop
+				}
+			}
+
+			parsedUrl, _ := url2.Parse(url)
+			// Remove all queries from the url (shit trackers)
+			parsedUrl.RawQuery = ""
+			instagramUrls = append(instagramUrls, parsedUrl.String())
+			continue
+		}
+
+		if m.Client.GetServices().GetTikTokClient().IsTikTokPost(url) {
+			if len(tiktokUrls) > m.Client.GetConfig().MaxTiktokUrlPerMessage {
+				continue
+			}
+			// Check dupe
+			for _, tiktokUrl := range tiktokUrls {
+				if tiktokUrl == url {
+					continue urlCheckLoop
+				}
+			}
+
+			parsedUrl, _ := url2.Parse(url)
+			// Remove all queries from the url (shit trackers)
+			parsedUrl.RawQuery = ""
+			tiktokUrls = append(tiktokUrls, parsedUrl.String())
+			continue
+		}
 	}
 
-	if regexp.MustCompile(`^http(s)?:\/\/(twitter)|(x)\.com\/(?:#!\/)?(\w+)\/status(es)?\/(\d+)`).MatchString(url) {
-		processTwitter(&m, event, url)
-		return
+	if len(tiktokUrls) > 0 || len(instagramUrls) > 0 {
+		if m.userQueue[authorId.String()] {
+			_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
+				discord.NewMessageCreateBuilder().
+					AddEmbeds(
+						response.CreateEmbed(
+							response.ColorWarning,
+							pointy.String("You still have a pending request. Please wait until the previous one is finished."),
+							pointy.Bool(true),
+						).Build(),
+					).
+					SetMessageReferenceByID(event.MessageID).
+					SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{authorId}}).
+					Build(),
+			)
+			return
+		}
+
+		if botPerms.Has(discord.PermissionManageMessages) {
+			go func() {
+				// Wait for embed
+				time.Sleep(time.Second * 4)
+				_, err := event.Client().Rest().UpdateMessage(event.ChannelID, event.MessageID, discord.NewMessageUpdateBuilder().
+					SetFlags(discord.MessageFlagSuppressEmbeds).Build())
+				if err != nil {
+					slog.Warn("failed to suppress %s's embed on %s", event.MessageID.String(), guild.Name)
+				}
+			}()
+		}
+
+		_ = event.Client().Rest().SendTyping(event.ChannelID)
+	}
+
+	// Process links simultaneously
+	if len(instagramUrls) > 0 {
+		go func() {
+			processInstagram(&m, event, instagramUrls)
+		}()
+	}
+
+	if len(tiktokUrls) > 0 {
+		go func() {
+			processTiktok(&m, event, tiktokUrls)
+		}()
 	}
 }
 
-func NewMessageCreate(client client.Client) MessageCreate {
-	return &messageCreate{Client: client, userQueue: map[string]bool{}}
-}
-
-func processInstagram(m *messageCreate, event *events.MessageCreate, url string) {
-	ch, _ := event.Channel()
-	botMember, _ := event.Client().Caches().Member(*event.GuildID, event.Client().ID())
-	botPerms := event.Client().Caches().MemberPermissionsInChannel(ch, botMember)
-
+func processInstagram(m *messageCreate, event *events.MessageCreate, urls []string) {
 	author := event.Message.Author
 	authorId := author.ID
 	guild, _ := event.Guild()
 
-	if botPerms.Has(discord.PermissionManageMessages) {
+	var wg sync.WaitGroup
+	for _, igUrl := range urls {
+		m.userQueue[authorId.String()] = true
+		url := igUrl
+		wg.Add(1)
 		go func() {
-			time.Sleep(time.Second * 2)
-			_, err := event.Client().Rest().UpdateMessage(event.ChannelID, event.MessageID, discord.NewMessageUpdateBuilder().
-				SetFlags(discord.MessageFlagSuppressEmbeds).Build())
-			if err != nil {
-				slog.Warn("failed to suppress %s's embed on %s", event.MessageID.String(), guild.Name)
+			slog.Info(fmt.Sprintf("processing %s for @%s in %s", url, author.Username, guild.Name))
+			defer wg.Done()
+			postId, resolveErr := m.Client.GetServices().InstagramClient().ResolvePostId(url)
+
+			if resolveErr != nil {
+				_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
+					discord.NewMessageCreateBuilder().
+						AddEmbeds(
+							response.CreateEmbed(
+								response.ColorError,
+								pointy.String(fmt.Sprintf("(%s) Couldn't resolve the post's id:\n```go\n%v```", url, resolveErr.Error())),
+								pointy.Bool(true),
+							).Build(),
+						).
+						SetMessageReferenceByID(event.MessageID).
+						SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{authorId}}).
+						Build(),
+				)
+				return
 			}
+
+			postData, respErr := m.Client.GetServices().InstagramClient().FetchPost(postId)
+
+			if respErr != nil {
+				_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
+					discord.NewMessageCreateBuilder().
+						AddEmbeds(
+							response.CreateEmbed(
+								response.ColorError,
+								pointy.String(fmt.Sprintf("(%s) Couldn't resolve post data:\n```go\n%v```", url, respErr.Error())),
+								pointy.Bool(true),
+							).Build(),
+						).
+						SetMessageReferenceByID(event.MessageID).
+						SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{authorId}}).
+						Build(),
+				)
+				return
+			}
+
+			if len(postData.Media) < 1 {
+				return
+			}
+
+			// Handle single media
+			if len(postData.Media) == 1 {
+				m.processSingleInstagramPost(event, postData)
+				return
+			}
+
+			// Handle multiple media
+			m.processMultipleInstagramMedia(event, postData)
+			return
 		}()
 	}
 
-	event.Client().Rest().CreateMessage(event.ChannelID,
-		discord.NewMessageCreateBuilder().
-			SetContentf(strings.Replace(url, "instagram.com", "ddinstagram.com", -1)).
-			SetMessageReferenceByID(event.MessageID).
-			SetAllowedMentions(&discord.AllowedMentions{RepliedUser: false, Users: []snowflake.ID{authorId}}).
-			Build(),
-	)
+	wg.Wait()
+	delete(m.userQueue, authorId.String())
 }
 
-func processTwitter(m *messageCreate, event *events.MessageCreate, url string) {
+func (m messageCreate) processMultipleInstagramMedia(event *events.MessageCreate, postData *instagram.ParsedData) {
+	author := event.Message.Author
+	guild, _ := event.Guild()
+
+	var isSpoiler = strings.Contains(event.Message.Content, "--spoiler")
+	var isFill = strings.Contains(event.Message.Content, "--fill") || strings.Contains(event.Message.Content, "--max")
+
+	var files []*discord.File
+	var wg sync.WaitGroup
+
+	var chunkedMedia = utils.ChunkSlice(postData.Media, 9)
+	var firstPage = chunkedMedia[0]
+
+	if isFill {
+		hasVideo := false
+		for i, media := range firstPage {
+			wg.Add(1)
+			media := media
+			i := i
+			if media.IsVideo && !hasVideo {
+				hasVideo = true
+			}
+
+			go func() {
+				defer wg.Done()
+				var res, mediaRespErr = m.Client.GetServices().DownloadMedia(media.Url)
+				if mediaRespErr != nil {
+					return
+				}
+
+				var contentType = res.Header().Get("Content-Type")
+				if isSpoiler && (strings.Contains(contentType, "image") || strings.Contains(contentType, "video")) {
+					files = append(files, discord.NewFile(fmt.Sprintf("SPOILER_%s.%s", strconv.Itoa(i), strings.Split(contentType, "/")[1]), "", bytes.NewReader(res.Body())))
+				} else {
+					files = append(files, discord.NewFile(fmt.Sprintf("%s.%s", strconv.Itoa(i), strings.Split(contentType, "/")[1]), "", bytes.NewReader(res.Body())))
+				}
+			}()
+		}
+		wg.Wait()
+	} else {
+		chunkedMedia = utils.ChunkSlice(postData.Media, 1)
+		firstPage = chunkedMedia[0]
+	}
+
+	embed := response.CreateEmbed(response.ColorDiscordDark, nil, nil)
+	msgBuilder := discord.NewMessageCreateBuilder().
+		SetMessageReferenceByID(event.MessageID).
+		SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{author.ID}})
+	baseMessageBuilderOpts := &instagram.ToReadableMessageOpts{
+		Author:           author,
+		AttachmentUrl:    nil,
+		Files:            nil,
+		MessageReference: event.MessageID,
+		Data:             postData,
+		CurrentPage:      pointy.Int(0),
+		TotalPages:       pointy.Int(len(chunkedMedia)),
+	}
+
+	if isFill {
+		msgBuilder = m.Client.GetServices().InstagramClient().ToReadableMessage(instagram.ToReadableMessageOpts{
+			Author:           author,
+			AttachmentUrl:    nil,
+			Files:            &files,
+			MessageReference: event.MessageID,
+			Data:             postData,
+		})
+	} else {
+		var firstMedia = firstPage[0]
+		if firstMedia.IsVideo {
+			res, mediaRespErr := m.Client.GetServices().DownloadMedia(firstMedia.Url)
+			if mediaRespErr != nil {
+				embed.SetDescriptionf(
+					"Failed to download the [media](%s)", firstMedia.Url,
+				)
+			}
+
+			if mediaRespErr == nil {
+				if m.Client.GetServices().IsMediaTooLarge(guild, res.Body()) {
+					if msg, boostErr := m.Client.GetServices().SendMediaToWebhook(
+						discord.NewFile(fmt.Sprintf("%s.mp4", postData.Id), "", bytes.NewReader(res.Body())),
+						guild,
+						author); boostErr == nil {
+						baseMessageBuilderOpts.AttachmentUrl = &msg.Attachments[0].URL
+						msgBuilder = m.Client.GetServices().InstagramClient().ToReadableMessage(*baseMessageBuilderOpts)
+					} else {
+						embed.SetDescriptionf(
+							"The [media](%s) is too big to be sent. Consider boosting this server", firstMedia.Url,
+						)
+						msgBuilder.SetEmbeds(embed.Build())
+					}
+				} else {
+					// If the media doesn't exceed the limit, send it as a file
+					msgBuilder.SetFiles(discord.NewFile(fmt.Sprintf("%s.mp4", postData.Id), "", bytes.NewReader(res.Body())))
+				}
+			}
+		} else {
+			baseMessageBuilderOpts.AttachmentUrl = &firstMedia.Url
+			baseMessageBuilderOpts.AppendFilesOnEmbed = pointy.Bool(true)
+			msgBuilder = m.Client.GetServices().InstagramClient().ToReadableMessage(*baseMessageBuilderOpts)
+		}
+	}
+
+	if len(chunkedMedia) > 1 {
+		// Append pagination button
+		msgBuilder.SetContainerComponents(
+			m.Client.GetServices().InstagramClient().CreatePaginationComponents(
+				author.ID.String(), 0, postData.Id),
+		)
+	}
+
+	// Send message
+	_, msgErr := event.Client().Rest().CreateMessage(event.ChannelID, msgBuilder.Build())
+
+	if msgErr != nil {
+		slog.Error("failed to send instagram media", slog.Any("err", msgErr))
+		return
+	}
+}
+
+func (m messageCreate) processSingleInstagramPost(event *events.MessageCreate, postData *instagram.ParsedData) {
+	author := event.Message.Author
+	authorId := author.ID
+	guild, _ := event.Guild()
+	media := postData.Media[0]
+	res, mediaRespErr := m.Client.GetServices().DownloadMedia(media.Url)
+	if mediaRespErr != nil {
+		_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
+			discord.NewMessageCreateBuilder().
+				AddEmbeds(
+					response.CreateEmbed(
+						response.ColorError,
+						pointy.String(fmt.Sprintf("(%s) Failed to download the video", postData.Url)),
+						pointy.Bool(true),
+					).Build(),
+				).
+				SetMessageReferenceByID(event.MessageID).
+				SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{authorId}}).
+				Build(),
+		)
+		return
+	}
+
+	if m.Client.GetServices().IsMediaTooLarge(guild, res.Body()) {
+		if msg, boostErr := m.Client.GetServices().SendMediaToWebhook(
+			discord.NewFile(fmt.Sprintf("%s.mp4", postData.Id), "", bytes.NewReader(res.Body())),
+			guild,
+			author); boostErr == nil {
+			_, _ = event.Client().Rest().CreateMessage(event.ChannelID, m.Client.GetServices().InstagramClient().ToReadableMessage(
+				instagram.ToReadableMessageOpts{
+					Author:           author,
+					AttachmentUrl:    &msg.Attachments[0].URL,
+					Data:             postData,
+					MessageReference: event.MessageID,
+				}).Build(),
+			)
+			return
+		} else {
+			_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
+				discord.NewMessageCreateBuilder().
+					AddEmbeds(
+						response.CreateEmbed(
+							response.ColorError,
+							pointy.String(fmt.Sprintf("(%s) The file is too big to be sent. Consider boosting this server", media.Url)),
+							pointy.Bool(true),
+						).Build(),
+					).
+					SetMessageReferenceByID(event.MessageID).
+					SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{authorId}}).
+					Build(),
+			)
+			return
+		}
+	}
+
+	_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
+		m.Client.GetServices().InstagramClient().ToReadableMessage(
+			instagram.ToReadableMessageOpts{
+				Author:           author,
+				Files:            &[]*discord.File{discord.NewFile(fmt.Sprintf("%s.mp4", postData.Id), "", bytes.NewReader(res.Body()))},
+				Data:             postData,
+				MessageReference: event.MessageID,
+			}).Build())
+}
+
+func (m messageCreate) processTwitter(event *events.MessageCreate, url string) {
 	ch, _ := event.Channel()
-	botMember, _ := event.Client().Caches().Member(*event.GuildID, event.Client().ID())
+	botMember, ok := event.Client().Caches().Member(*event.GuildID, event.Client().ID())
+	if !ok {
+		slog.Warn("failed to get bot member from cache")
+		return
+	}
 	botPerms := event.Client().Caches().MemberPermissionsInChannel(ch, botMember)
 
 	author := event.Message.Author
@@ -127,81 +444,22 @@ func processTwitter(m *messageCreate, event *events.MessageCreate, url string) {
 		newUrl = strings.Replace(url, "x.com", "fxtwitter.com", -1)
 	}
 
-	event.Client().Rest().CreateMessage(event.ChannelID,
+	if _, err := event.Client().Rest().CreateMessage(event.ChannelID,
 		discord.NewMessageCreateBuilder().
 			SetContentf(newUrl).
 			SetMessageReferenceByID(event.MessageID).
 			SetAllowedMentions(&discord.AllowedMentions{RepliedUser: false, Users: []snowflake.ID{authorId}}).
 			Build(),
-	)
+	); err != nil {
+		slog.Error("failed to send twitter link", slog.Any("err", err))
+		return
+	}
 }
 
-func processTiktok(m *messageCreate, event *events.MessageCreate) {
-	ch, _ := event.Channel()
-	botMember, _ := event.Client().Caches().Member(*event.GuildID, event.Client().ID())
-	botPerms := event.Client().Caches().MemberPermissionsInChannel(ch, botMember)
-
+func processTiktok(m *messageCreate, event *events.MessageCreate, tiktokUrls []string) {
 	author := event.Message.Author
 	authorId := author.ID
 	guild, _ := event.Guild()
-
-	rxStrict := xurls.Strict()
-	allUrls := rxStrict.FindAllString(event.Message.Content, -1)
-	var tiktokUrls []string
-
-firstLoop:
-	for _, url := range allUrls {
-		if len(tiktokUrls) > m.Client.GetConfig().MaxTiktokUrlPerMessage {
-			break
-		}
-
-		if m.Client.GetServices().GetTikTokClient().IsTikTokPost(url) {
-			// Check dupe
-			for _, tiktokUrl := range tiktokUrls {
-				if tiktokUrl == url {
-					continue firstLoop
-				}
-			}
-
-			parsedUrl, _ := url2.Parse(url)
-			// Remove all queries from the url (shit trackers)
-			parsedUrl.RawQuery = ""
-			tiktokUrls = append(tiktokUrls, parsedUrl.String())
-		}
-	}
-
-	if len(tiktokUrls) > 0 {
-		if m.userQueue[authorId.String()] {
-			_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
-				discord.NewMessageCreateBuilder().
-					AddEmbeds(
-						response.CreateEmbed(
-							response.ColorWarning,
-							pointy.String("You still have a pending request. Please wait until the previous one is finished."),
-							pointy.Bool(true),
-						).Build(),
-					).
-					SetMessageReferenceByID(event.MessageID).
-					SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{authorId}}).
-					Build(),
-			)
-			return
-		}
-
-		if botPerms.Has(discord.PermissionManageMessages) {
-			go func() {
-				// Wait for embed
-				time.Sleep(time.Second * 2)
-				_, err := event.Client().Rest().UpdateMessage(event.ChannelID, event.MessageID, discord.NewMessageUpdateBuilder().
-					SetFlags(discord.MessageFlagSuppressEmbeds).Build())
-				if err != nil {
-					slog.Warn("failed to suppress %s's embed on %s", event.MessageID.String(), guild.Name)
-				}
-			}()
-		}
-
-		_ = event.Client().Rest().SendTyping(event.ChannelID)
-	}
 
 	var wg sync.WaitGroup
 	for _, tiktokUrl := range tiktokUrls {
@@ -254,6 +512,8 @@ firstLoop:
 				return
 			}
 
+			m.processTikTokVideos(event, postData)
+			return
 		}()
 	}
 
@@ -334,6 +594,7 @@ func (m messageCreate) processTikTokVideos(event *events.MessageCreate, data *ti
 			Build(),
 	)
 }
+
 func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *tiktok.ParsedData) {
 	var isSpoiler = strings.Contains(event.Message.Content, "--spoiler")
 	var downloadAudio = strings.Contains(event.Message.Content, "--audio")
@@ -369,6 +630,7 @@ func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *ti
 		for i, image := range firstPage {
 			wg.Add(1)
 			image := image
+			i := i
 			go func() {
 				defer wg.Done()
 				var res, mediaRespErr = m.Client.GetServices().DownloadMedia(image)
@@ -401,16 +663,8 @@ func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *ti
 		}
 	}
 
-	var paginationMessage = ""
-	if len(chunkedImages) > 1 {
-		paginationMessage = "Page 1 of " + strconv.Itoa(len(chunkedImages))
-	}
-
-	var tipsMessage = ""
-	if !isFill && !downloadAudio {
-		tipsMessage = "\n||Tips: Use `--max` to download all images at once and `--audio` to include the audio.||"
-	}
-
+	var paginationMessage = gox.IfString(len(chunkedImages) > 1, "Page 1 of "+strconv.Itoa(len(chunkedImages)), "")
+	var tipsMessage = gox.IfString(!isFill && !downloadAudio, "\n||Tips: Use `--max` to download all images at once and `--audio` to include the audio.||", "")
 	embed := response.CreateEmbed(response.ColorDiscordDark, nil, nil).
 		SetTitlef(
 			"**@%s (%d images)**",
@@ -450,17 +704,6 @@ func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *ti
 					WithEmoji(discord.ComponentEmoji{Name: "⏭️"}),
 			),
 		)
-
-		// Save to redis
-		if m.Client.Redis().Exists(context.Background(), fmt.Sprintf("image:%s", data.Id)).Val() == 0 {
-			for i, image := range data.ImageData.Images {
-				m.Client.Redis().ZAdd(context.Background(), fmt.Sprintf("image:%s", data.Id), redis.Z{
-					Score:  float64(i),
-					Member: image,
-				})
-			}
-			m.Client.Redis().Expire(context.Background(), fmt.Sprintf("image:%s", data.Id), time.Hour*24*14)
-		}
 	}
 
 	// Send message

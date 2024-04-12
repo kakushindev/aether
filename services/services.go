@@ -8,6 +8,7 @@ import (
 	"github.com/disgoorg/snowflake/v2"
 	"github.com/go-resty/resty/v2"
 	"github.com/kakushindev/aether/config"
+	"github.com/kakushindev/aether/services/instagram"
 	"github.com/kakushindev/aether/services/tiktok"
 	"github.com/kakushindev/aether/services/youtube"
 	"github.com/redis/go-redis/v9"
@@ -23,16 +24,18 @@ var fileSizeLimit = []int64{
 type Services interface {
 	GetTikTokClient() tiktok.Client
 	GetYouTubeClient() youtube.Client
+	InstagramClient() instagram.Client
 	DownloadMedia(url string) (*resty.Response, error)
 	SendMediaToWebhook(file *discord.File, guild discord.Guild, author discord.User) (*discord.Message, error)
 	IsMediaTooLarge(guild discord.Guild, buffer []byte) bool
 }
 
 type services struct {
-	httpClient     *resty.Client
-	tiktokClient   tiktok.Client
-	youtubeClient  youtube.Client
-	boostedWebhook *config.BoostedServerWebhook
+	httpClient      *resty.Client
+	tiktokClient    tiktok.Client
+	youtubeClient   youtube.Client
+	instagramClient instagram.Client
+	boostedWebhook  *config.BoostedServerWebhook
 }
 
 func (s services) GetYouTubeClient() youtube.Client {
@@ -69,11 +72,16 @@ func (s services) GetTikTokClient() tiktok.Client {
 	return s.tiktokClient
 }
 
+func (s services) InstagramClient() instagram.Client {
+	return s.instagramClient
+}
+
 func NewServices(resty *resty.Client, webhook *config.BoostedServerWebhook, redis *redis.Client) Services {
 	return &services{
-		httpClient:     resty,
-		tiktokClient:   tiktok.NewTikTokService(resty, redis),
-		boostedWebhook: webhook,
-		youtubeClient:  youtube.NewYouTubeClient(resty),
+		httpClient:      resty,
+		tiktokClient:    tiktok.NewTikTokService(resty, redis),
+		boostedWebhook:  webhook,
+		youtubeClient:   youtube.NewYouTubeClient(resty),
+		instagramClient: instagram.NewService(resty, redis),
 	}
 }
