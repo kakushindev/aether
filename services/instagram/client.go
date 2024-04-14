@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-var UrlPattern = regexp2.MustCompile(`^(?:http:\/\/|https:\/\/|)(?:www\.|m\.|)instagram\.com\/(?:reel|p)\/([A-Za-z0-9-_\.]+)(?:\/|)`, 0)
+var UrlPattern = regexp2.MustCompile(`^(?:http:\/\/|https:\/\/|)(?:www\.|m\.|)instagram\.com\/(?:reel|reels|p)\/([A-Za-z0-9-_\.]+)(?:\/|)`, 0)
 
 type Client interface {
 	// ResolvePost resolves the given post id and returns the raw data
