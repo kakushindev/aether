@@ -194,15 +194,12 @@ func processInstagram(m *messageCreate, event *events.MessageCreate, urls []stri
 			postData, respErr := m.Client.GetServices().InstagramClient().FetchPost(postId)
 
 			if respErr != nil {
+				postUrl, _ := url2.Parse(url)
+				postUrl.Host = "ddinstagram.com"
+
 				_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
 					discord.NewMessageCreateBuilder().
-						AddEmbeds(
-							response.CreateEmbed(
-								response.ColorError,
-								pointy.String(fmt.Sprintf("(%s) Couldn't resolve post data:\n```go\n%v```", url, respErr.Error())),
-								pointy.Bool(true),
-							).Build(),
-						).
+						SetContent(postUrl.String()).
 						SetMessageReferenceByID(event.MessageID).
 						SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{authorId}}).
 						Build(),
