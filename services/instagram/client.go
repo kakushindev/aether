@@ -226,7 +226,7 @@ func (i *instagramClient) CachePost(data ParsedData) error {
 	}
 
 	if jsonData, err := json.Marshal(data); err == nil {
-		return i.redis.Set(context.Background(), i.redisKey(data.Id), string(jsonData), time.Hour*24*14).Err()
+		return i.redis.Set(context.Background(), i.redisKey(data.Id), string(jsonData), time.Hour*24).Err()
 	}
 
 	return nil
