@@ -35,11 +35,7 @@ type ToReadableMessageOpts struct {
 }
 
 type RawResponse struct {
-	Data       *Data `json:"data"`
-	Extensions struct {
-		IsFinal bool `json:"is_final"`
-	} `json:"extensions"`
-	Status string `json:"status"`
+	Data *Data `json:"data"`
 }
 
 type Owner struct {

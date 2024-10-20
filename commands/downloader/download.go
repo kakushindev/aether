@@ -68,10 +68,10 @@ func (c *downloadCommand) handleInstagramPagination(event *handler.ComponentEven
 		return err
 	}
 
-	var authorId = event.Variables["authorId"]
-	var buttonType = event.Variables["type"]
-	var rawCurrentPage = event.Variables["currentPage"]
-	var postId = event.Variables["postId"]
+	var authorId = event.Vars["authorId"]
+	var buttonType = event.Vars["type"]
+	var rawCurrentPage = event.Vars["currentPage"]
+	var postId = event.Vars["postId"]
 	var guild, _ = event.Guild()
 
 	if event.Member().User.ID.String() != authorId {
@@ -109,7 +109,7 @@ func (c *downloadCommand) handleInstagramPagination(event *handler.ComponentEven
 		}
 	}
 
-	postData, err := c.client.GetServices().InstagramClient().FetchPost(postId)
+	rawPostData, err := c.client.GetServices().GetSnaptikClient().FetchInstagram(fmt.Sprintf("https://www.instagram.com/p/%s", postId))
 	if err != nil {
 		if _, err := event.CreateFollowupMessage(
 			discord.NewMessageCreateBuilder().
@@ -127,6 +127,7 @@ func (c *downloadCommand) handleInstagramPagination(event *handler.ComponentEven
 		}
 	}
 
+	var postData = c.client.GetServices().GetSnaptikClient().ParseRawInstagramPost(*rawPostData)
 	var media = postData.Media
 	var referencedMessageContent string
 	var referencedMessageId snowflake.ID
@@ -321,8 +322,8 @@ func (c *downloadCommand) handleInstagramPagination(event *handler.ComponentEven
 }
 
 func (c *downloadCommand) handleTikTokImagePagination(event *handler.ComponentEvent) error {
-	var authorId = event.Variables["authorId"]
-	var buttonType = event.Variables["type"]
+	var authorId = event.Vars["authorId"]
+	var buttonType = event.Vars["type"]
 
 	if event.Member().User.ID.String() != authorId {
 		return event.CreateMessage(

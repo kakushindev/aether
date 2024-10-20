@@ -9,6 +9,7 @@ import (
 	"github.com/go-resty/resty/v2"
 	"github.com/kakushindev/aether/config"
 	"github.com/kakushindev/aether/services/instagram"
+	"github.com/kakushindev/aether/services/snaptik"
 	"github.com/kakushindev/aether/services/tiktok"
 	"github.com/kakushindev/aether/services/youtube"
 	"github.com/redis/go-redis/v9"
@@ -23,6 +24,7 @@ var fileSizeLimit = []int64{
 
 type Services interface {
 	GetTikTokClient() tiktok.Client
+	GetSnaptikClient() snaptik.Client
 	GetYouTubeClient() youtube.Client
 	InstagramClient() instagram.Client
 	DownloadMedia(url string) (*resty.Response, error)
@@ -35,7 +37,12 @@ type services struct {
 	tiktokClient    tiktok.Client
 	youtubeClient   youtube.Client
 	instagramClient instagram.Client
+	snaptikClient   snaptik.Client
 	boostedWebhook  *config.BoostedServerWebhook
+}
+
+func (s services) GetSnaptikClient() snaptik.Client {
+	return s.snaptikClient
 }
 
 func (s services) GetYouTubeClient() youtube.Client {
@@ -82,6 +89,7 @@ func NewServices(resty *resty.Client, webhook *config.BoostedServerWebhook, redi
 		tiktokClient:    tiktok.NewTikTokService(resty, redis),
 		boostedWebhook:  webhook,
 		youtubeClient:   youtube.NewYouTubeClient(resty),
+		snaptikClient:   snaptik.NewSnaptik(resty),
 		instagramClient: instagram.NewService(resty, redis),
 	}
 }

@@ -4,9 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/gabriel-vasile/mimetype"
 	"github.com/icza/gox/gox"
 	"github.com/kakushindev/aether/services/instagram"
-	"github.com/kakushindev/aether/services/tiktok"
+	"github.com/kakushindev/aether/services/snaptik"
 	"log/slog"
 	url2 "net/url"
 	"regexp"
@@ -172,26 +173,26 @@ func processInstagram(m *messageCreate, event *events.MessageCreate, urls []stri
 		go func() {
 			slog.Info(fmt.Sprintf("processing %s for @%s in %s", url, author.Username, guild.Name))
 			defer wg.Done()
-			postId, resolveErr := m.Client.GetServices().InstagramClient().ResolvePostId(url)
+			//postId, resolveErr := m.Client.GetServices().InstagramClient().ResolvePostId(url)
+			//
+			//if resolveErr != nil {
+			//	_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
+			//		discord.NewMessageCreateBuilder().
+			//			AddEmbeds(
+			//				response.CreateEmbed(
+			//					response.ColorError,
+			//					pointy.String(fmt.Sprintf("(%s) Couldn't resolve the post's id:\n```go\n%v```", url, resolveErr.Error())),
+			//					pointy.Bool(true),
+			//				).Build(),
+			//			).
+			//			SetMessageReferenceByID(event.MessageID).
+			//			SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{authorId}}).
+			//			Build(),
+			//	)
+			//	return
+			//}
 
-			if resolveErr != nil {
-				_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
-					discord.NewMessageCreateBuilder().
-						AddEmbeds(
-							response.CreateEmbed(
-								response.ColorError,
-								pointy.String(fmt.Sprintf("(%s) Couldn't resolve the post's id:\n```go\n%v```", url, resolveErr.Error())),
-								pointy.Bool(true),
-							).Build(),
-						).
-						SetMessageReferenceByID(event.MessageID).
-						SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{authorId}}).
-						Build(),
-				)
-				return
-			}
-
-			postData, respErr := m.Client.GetServices().InstagramClient().FetchPost(postId)
+			rawPostData, respErr := m.Client.GetServices().GetSnaptikClient().FetchInstagram(url)
 
 			if respErr != nil {
 				postUrl, _ := url2.Parse(url)
@@ -206,6 +207,8 @@ func processInstagram(m *messageCreate, event *events.MessageCreate, urls []stri
 				)
 				return
 			}
+
+			postData := m.Client.GetServices().GetSnaptikClient().ParseRawInstagramPost(*rawPostData)
 
 			if len(postData.Media) < 1 {
 				return
@@ -466,26 +469,26 @@ func processTiktok(m *messageCreate, event *events.MessageCreate, tiktokUrls []s
 		go func() {
 			slog.Info(fmt.Sprintf("processing %s for @%s in %s", url, author.Username, guild.Name))
 			defer wg.Done()
-			postId, resolveErr := m.Client.GetServices().GetTikTokClient().ResolvePostId(url)
+			//postId, resolveErr := m.Client.GetServices().GetTikTokClient().ResolvePostId(url)
+			//
+			//if resolveErr != nil {
+			//	_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
+			//		discord.NewMessageCreateBuilder().
+			//			AddEmbeds(
+			//				response.CreateEmbed(
+			//					response.ColorError,
+			//					pointy.String(fmt.Sprintf("(%s) Couldn't resolve the post's id:\n```go\n%v```", url, resolveErr.Error())),
+			//					pointy.Bool(true),
+			//				).Build(),
+			//			).
+			//			SetMessageReferenceByID(event.MessageID).
+			//			SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{authorId}}).
+			//			Build(),
+			//	)
+			//	return
+			//}
 
-			if resolveErr != nil {
-				_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
-					discord.NewMessageCreateBuilder().
-						AddEmbeds(
-							response.CreateEmbed(
-								response.ColorError,
-								pointy.String(fmt.Sprintf("(%s) Couldn't resolve the post's id:\n```go\n%v```", url, resolveErr.Error())),
-								pointy.Bool(true),
-							).Build(),
-						).
-						SetMessageReferenceByID(event.MessageID).
-						SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{authorId}}).
-						Build(),
-				)
-				return
-			}
-
-			postData, respErr := m.Client.GetServices().GetTikTokClient().FetchPost(postId)
+			postData, respErr := m.Client.GetServices().GetSnaptikClient().FetchTiktok(url)
 
 			if respErr != nil {
 				_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
@@ -504,8 +507,10 @@ func processTiktok(m *messageCreate, event *events.MessageCreate, tiktokUrls []s
 				return
 			}
 
-			if postData.UrlType == "image" {
-				m.processTikTokImages(event, postData)
+			if postData.Render != nil {
+				//m.processTikTokImages(event, postData)
+				postData.DL = postData.Render.Link
+				m.processTikTokVideos(event, postData)
 				return
 			}
 
@@ -518,14 +523,14 @@ func processTiktok(m *messageCreate, event *events.MessageCreate, tiktokUrls []s
 	delete(m.userQueue, authorId.String())
 }
 
-func (m messageCreate) processTikTokVideos(event *events.MessageCreate, data *tiktok.ParsedData) {
+func (m messageCreate) processTikTokVideos(event *events.MessageCreate, data *snaptik.TiktokResult) {
 	author := event.Message.Author
 	authorId := author.ID
 	guild, _ := event.Guild()
 
 	candidates := []string{
-		data.VideoData.HDVideoURL,
-		data.VideoData.VideoURL,
+		data.DL,
+		data.OriginalVideoLink,
 	}
 
 	for _, url := range candidates {
@@ -535,13 +540,20 @@ func (m messageCreate) processTikTokVideos(event *events.MessageCreate, data *ti
 			continue
 		}
 
+		var filename string
+		contentDispotition := res.Header().Get("Content-Disposition")
+		if contentDispotition != "" && strings.Contains(contentDispotition, "filename") {
+			filename = strings.ReplaceAll(strings.Split(contentDispotition, "filename=")[1], `"`, "")
+		} else {
+			filename = fmt.Sprintf("%s.mp4", data.AwemeID)
+		}
 		if m.Client.GetServices().IsMediaTooLarge(guild, res.Body()) {
 			if msg, boostErr := m.Client.GetServices().SendMediaToWebhook(
-				discord.NewFile(fmt.Sprintf("%s.mp4", data.Id), "", bytes.NewReader(res.Body())),
+				discord.NewFile(filename, "", bytes.NewReader(res.Body())),
 				guild,
 				author); boostErr == nil {
-				_, _ = event.Client().Rest().CreateMessage(event.ChannelID, m.Client.GetServices().GetTikTokClient().ToReadableMessage(
-					tiktok.ToReadableMessageOpts{
+				_, _ = event.Client().Rest().CreateMessage(event.ChannelID, m.Client.GetServices().GetSnaptikClient().ToReadableMessage(
+					snaptik.ToReadableMessageOpts{
 						Author:           author,
 						AttachmentUrl:    &msg.Attachments[0].URL,
 						Data:             data,
@@ -566,14 +578,17 @@ func (m messageCreate) processTikTokVideos(event *events.MessageCreate, data *ti
 				return
 			}
 		}
-		_, _ = event.Client().Rest().CreateMessage(event.ChannelID,
-			m.Client.GetServices().GetTikTokClient().ToReadableMessage(
-				tiktok.ToReadableMessageOpts{
+		_, err := event.Client().Rest().CreateMessage(event.ChannelID,
+			m.Client.GetServices().GetSnaptikClient().ToReadableMessage(
+				snaptik.ToReadableMessageOpts{
 					Author:           author,
-					File:             discord.NewFile(fmt.Sprintf("%s.mp4", data.Id), "", bytes.NewReader(res.Body())),
+					File:             discord.NewFile(filename, "", bytes.NewReader(res.Body())),
 					Data:             data,
 					MessageReference: event.MessageID,
 				}).Build())
+		if err != nil {
+			slog.Error("failed to send video", slog.Any("err", err))
+		}
 		return
 	}
 
@@ -582,7 +597,7 @@ func (m messageCreate) processTikTokVideos(event *events.MessageCreate, data *ti
 			AddEmbeds(
 				response.CreateEmbed(
 					response.ColorError,
-					pointy.String(fmt.Sprintf("(%s) Failed to download the video", data.Url)),
+					pointy.String(fmt.Sprintf("(%s) Failed to download the video", data.URL)),
 					pointy.Bool(true),
 				).Build(),
 			).
@@ -592,14 +607,14 @@ func (m messageCreate) processTikTokVideos(event *events.MessageCreate, data *ti
 	)
 }
 
-func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *tiktok.ParsedData) {
+func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *snaptik.TiktokResult) {
 	var isSpoiler = strings.Contains(event.Message.Content, "--spoiler")
 	var downloadAudio = strings.Contains(event.Message.Content, "--audio")
 	var isFill = strings.Contains(event.Message.Content, "--fill") || strings.Contains(event.Message.Content, "--max")
 
 	var files []*discord.File
 	var author = event.Message.Author
-	var caption = utils.EscapeMarkdown(data.Caption, utils.EscapeMarkdownOptions{
+	var caption = utils.EscapeMarkdown(data.Des, utils.EscapeMarkdownOptions{
 		Bold:              true,
 		BulletedList:      true,
 		CodeBlock:         true,
@@ -617,11 +632,11 @@ func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *ti
 	})
 
 	var wg sync.WaitGroup
-	var chunkedImages = utils.ChunkSlice(data.ImageData.Images, 9)
+	var chunkedImages = utils.ChunkSlice(data.Render.Img, 9)
 	var firstPage = chunkedImages[0]
 
 	if !isFill {
-		chunkedImages = utils.ChunkSlice(data.ImageData.Images, 1)
+		chunkedImages = utils.ChunkSlice(data.Render.Img, 1)
 		firstPage = chunkedImages[0]
 	} else {
 		for i, image := range firstPage {
@@ -635,16 +650,16 @@ func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *ti
 					return
 				}
 
-				var contentType = res.Header().Get("Content-Type")
-				if strings.Contains(contentType, "audio") {
+				var contentType = mimetype.Detect(res.Body())
+				if strings.Contains(contentType.String(), "audio") {
 					files = append(files, discord.NewFile(fmt.Sprintf("%s.%s", strconv.Itoa(i), "mp3"), "", bytes.NewReader(res.Body())))
 					return
 				}
 
-				if isSpoiler && strings.Contains(contentType, "image") {
-					files = append(files, discord.NewFile(fmt.Sprintf("SPOILER_%s.%s", strconv.Itoa(i), strings.Split(contentType, "/")[1]), "", bytes.NewReader(res.Body())))
+				if isSpoiler && strings.Contains(contentType.String(), "image") {
+					files = append(files, discord.NewFile(fmt.Sprintf("SPOILER_%s%s", strconv.Itoa(i), contentType.Extension()), "", bytes.NewReader(res.Body())))
 				} else {
-					files = append(files, discord.NewFile(fmt.Sprintf("%s.%s", strconv.Itoa(i), strings.Split(contentType, "/")[1]), "", bytes.NewReader(res.Body())))
+					files = append(files, discord.NewFile(fmt.Sprintf("%s%s", strconv.Itoa(i), contentType.Extension()), "", bytes.NewReader(res.Body())))
 				}
 			}()
 		}
@@ -653,9 +668,9 @@ func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *ti
 
 	// Download Audio
 	if downloadAudio {
-		var res, mediaRespErr = m.Client.GetServices().DownloadMedia(data.Music.PlayUrl.Uri)
+		var res, mediaRespErr = m.Client.GetServices().DownloadMedia(data.Music)
 		if mediaRespErr == nil {
-			m.Client.Redis().Set(context.Background(), fmt.Sprintf("audio:%s", data.Id), data.Music.PlayUrl.Uri, time.Hour*24*14)
+			m.Client.Redis().Set(context.Background(), fmt.Sprintf("audio:%s", data.AwemeID), data.Music, time.Hour*24*14)
 			files = append(files, discord.NewFile(fmt.Sprintf("audio.mp3"), "", bytes.NewReader(res.Body())))
 		}
 	}
@@ -664,14 +679,13 @@ func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *ti
 	var tipsMessage = gox.IfString(!isFill && !downloadAudio, "\n||Tips: Use `--max` to download all images at once and `--audio` to include the audio.||", "")
 	embed := response.CreateEmbed(response.ColorDiscordDark, nil, nil).
 		SetTitlef(
-			"**@%s (%d images)**",
-			data.Author.UniqueId,
-			len(data.ImageData.Images),
+			"**%s (%d images)**",
+			data.Name,
+			len(data.Render.Img),
 		).
-		SetURL(data.Url).
 		SetFooterTextf(paginationMessage).
 		SetDescription(
-			fmt.Sprintf("%s\n\n**❤️ `%s` • 💬 `%s` • ▶️ `%s`**%s", caption, strconv.Itoa(data.Statistics.DiggCount), strconv.Itoa(data.Statistics.CommentCount), strconv.Itoa(data.Statistics.PlayCount), tipsMessage))
+			fmt.Sprintf("%s\n%s", caption, tipsMessage))
 
 	msgBuilder := discord.NewMessageCreateBuilder().
 		SetContentf("**Requested by %s**", author.Mention()).
