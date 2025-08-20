@@ -122,7 +122,7 @@ func (s *snaptikClient) FetchInstagram(url string) (*InstagramResult, error) {
 func (s *snaptikClient) ParseRawInstagramPost(raw InstagramResult) *instagram.ParsedData {
 	mediaData := raw.Data
 	isReels := mediaData.Type == GraphVideo
-	url := fmt.Sprintf("https://www.instagram.com/%s/%s", IfString(isReels, "reel", "p"), mediaData.Shortcode)
+	url := fmt.Sprintf("https://www.instagram.com/%s/%s", If(isReels, "reel", "p"), mediaData.Shortcode)
 	var media []instagram.Media
 
 	switch mediaData.Type {
@@ -166,12 +166,12 @@ func (s *snaptikClient) ParseRawInstagramPost(raw InstagramResult) *instagram.Pa
 		slog.Warn("unsupported instagram media", slog.Any("__type", mediaData.Type))
 	}
 
-	playCount := 0
-	viewCount := 0
+	playCount := pointy.Int(0)
+	viewCount := pointy.Int(0)
 
 	if mediaData.Type == GraphVideo {
-		playCount = *mediaData.Stats.PlayCount
-		viewCount = *mediaData.Stats.ViewCount
+		playCount = mediaData.Stats.PlayCount
+		viewCount = mediaData.Stats.ViewCount
 	}
 
 	return &instagram.ParsedData{
@@ -179,8 +179,8 @@ func (s *snaptikClient) ParseRawInstagramPost(raw InstagramResult) *instagram.Pa
 		Url:          url,
 		Caption:      mediaData.Title,
 		Media:        media,
-		PlayCount:    pointy.Int(playCount),
-		ViewCount:    pointy.Int(viewCount),
+		PlayCount:    playCount,
+		ViewCount:    viewCount,
 		CommentCount: *mediaData.Stats.CommentCount,
 		LikeCount:    *mediaData.Stats.LikeCount,
 		Owner: instagram.Owner{

@@ -675,8 +675,8 @@ func (m messageCreate) processTikTokImages(event *events.MessageCreate, data *sn
 		}
 	}
 
-	var paginationMessage = gox.IfString(len(chunkedImages) > 1, "Page 1 of "+strconv.Itoa(len(chunkedImages)), "")
-	var tipsMessage = gox.IfString(!isFill && !downloadAudio, "\n||Tips: Use `--max` to download all images at once and `--audio` to include the audio.||", "")
+	var paginationMessage = gox.If(len(chunkedImages) > 1, "Page 1 of "+strconv.Itoa(len(chunkedImages)), "")
+	var tipsMessage = gox.If(!isFill && !downloadAudio, "\n||Tips: Use `--max` to download all images at once and `--audio` to include the audio.||", "")
 	embed := response.CreateEmbed(response.ColorDiscordDark, nil, nil).
 		SetTitlef(
 			"**%s (%d images)**",

@@ -140,7 +140,7 @@ func (i *instagramClient) ResolvePostId(url string) (string, error) {
 func (i *instagramClient) ParseRawPost(raw RawResponse) *ParsedData {
 	mediaData := raw.Data.ShortcodeMedia
 	isReels := mediaData.Typename == "GraphVideo" && mediaData.IsVideo
-	url := fmt.Sprintf("https://www.instagram.com/%s/%s", IfString(isReels, "reel", "p"), mediaData.Shortcode)
+	url := fmt.Sprintf("https://www.instagram.com/%s/%s", If(isReels, "reel", "p"), mediaData.Shortcode)
 	var media []Media
 
 	switch mediaData.Typename {
@@ -166,7 +166,7 @@ func (i *instagramClient) ParseRawPost(raw RawResponse) *ParsedData {
 
 			media = append(media, Media{
 				IsVideo: edge.Node.IsVideo,
-				Url:     IfString(edge.Node.IsVideo, edge.Node.VideoUrl, (*edge.Node.DisplayResources)[len(*edge.Node.DisplayResources)-1].Src),
+				Url:     If(edge.Node.IsVideo, edge.Node.VideoUrl, (*edge.Node.DisplayResources)[len(*edge.Node.DisplayResources)-1].Src),
 			})
 		}
 		break
@@ -186,7 +186,7 @@ func (i *instagramClient) ParseRawPost(raw RawResponse) *ParsedData {
 	return &ParsedData{
 		Id:           raw.Data.ShortcodeMedia.Shortcode,
 		Url:          url,
-		Caption:      IfString(len(mediaData.EdgeMediaToCaption.Edges) > 0, mediaData.EdgeMediaToCaption.Edges[0].Node.Text, ""),
+		Caption:      If(len(mediaData.EdgeMediaToCaption.Edges) > 0, mediaData.EdgeMediaToCaption.Edges[0].Node.Text, ""),
 		Media:        media,
 		PlayCount:    pointy.Int(playCount),
 		ViewCount:    pointy.Int(viewCount),
