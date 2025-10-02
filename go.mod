@@ -6,6 +6,7 @@ toolchain go1.24.5
 
 require (
 	github.com/caarlos0/env/v10 v10.0.0
+	github.com/caarlos0/env/v11 v11.3.1
 	github.com/corpix/uarand v0.2.0
 	github.com/disgoorg/disgo v0.18.16
 	github.com/disgoorg/snowflake/v2 v2.0.3
@@ -13,7 +14,7 @@ require (
 	github.com/gabriel-vasile/mimetype v1.4.9
 	github.com/go-resty/resty/v2 v2.16.5
 	github.com/golang-jwt/jwt/v5 v5.3.0
-	github.com/icza/gox v0.2.0	
+	github.com/icza/gox v0.2.0
 	github.com/joho/godotenv v1.5.1
 	github.com/kkdai/youtube/v2 v2.10.4
 	github.com/redis/go-redis/v9 v9.12.1
