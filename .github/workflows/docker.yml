@@ -46,7 +46,7 @@ jobs:
           string: ${{ github.repository }}
 
       - name: Generate Docker image metadata
-        uses: docker/metadata-action@05d22bf31770de02e20c67c70365453e00227f61 # v4.2.0
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: img_meta
         with:
           flavor: |
