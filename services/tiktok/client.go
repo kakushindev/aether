@@ -181,10 +181,32 @@ func (c *Client) parseTikwm(raw []byte, link links.Link) (*media.Post, error) {
 			post.Audio = media.FromURL(c.http, data.Music)
 		}
 	} else if data.Play != "" {
-		post.Items = []media.Item{{Fetch: media.FromURL(c.http, data.Play)}}
+		post.Items = []media.Item{{Fetch: c.video(link, data.Play)}}
 	} else {
 		return nil, errors.New("tikwm returned no media")
 	}
 	post.Link = link
 	return post, nil
+}
+
+// video downloads the file tikwm found, or lets yt-dlp get the video if that fails.
+func (c *Client) video(link links.Link, url string) media.Fetch {
+	fromTikwm := media.FromURL(c.http, url)
+	return func(ctx context.Context, base string, limit int64) (string, error) {
+		path, tikwmErr := fromTikwm(ctx, base, limit)
+		if tikwmErr == nil || ctx.Err() != nil {
+			return path, tikwmErr
+		}
+		slog.Warn("tikwm download failed, falling back to yt-dlp", slog.String("url", link.URL), slog.Any("err", tikwmErr))
+
+		post, err := c.ytdlp.Fetch(ctx, link)
+		if err == nil {
+			// yt-dlp would keep an incomplete file of the same name.
+			path, err = post.Items[0].Fetch(ctx, base+"-ytdlp", limit)
+		}
+		if err != nil {
+			return "", errors.Join(tikwmErr, err)
+		}
+		return path, nil
+	}
 }
