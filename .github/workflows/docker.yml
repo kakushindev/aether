@@ -45,6 +45,11 @@ jobs:
         with:
           string: ${{ github.repository }}
 
+      - name: Get build time
+        id: timestamp
+        run: echo "timestamp=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      # main-<unix time> tags sort by build time, which lets Flux deploy the newest one.
       - name: Generate Docker image metadata
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: img_meta
@@ -56,6 +61,7 @@ jobs:
           tags: |
             ${{ steps.tags.outputs.name }}
             latest
+            type=ref,event=branch,suffix=-${{ steps.timestamp.outputs.timestamp }}
 
       - name: Build and push
         id: docker_build
