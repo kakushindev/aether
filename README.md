@@ -97,9 +97,9 @@ Set these as environment variables or in `.env`.
 
 Please only download what you have the right to share.
 
-## Privacy
+## Privacy and terms
 
-Aether doesn't store your messages. The [privacy policy](PRIVACY.md) explains what happens with links.
+Aether doesn't store your messages. The [privacy policy](PRIVACY.md) explains what happens with links, and the [terms of service](TERMS.md) apply when you use the bot.
 
 ## License
 
