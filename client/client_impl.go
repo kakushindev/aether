@@ -74,7 +74,7 @@ func NewClient() (Client, error) {
 		),
 		bot.WithGatewayConfigOpts(
 			gateway.WithIntents(
-				gateway.IntentsGuild,
+				gateway.IntentGuilds,
 				gateway.IntentGuildMessages,
 				gateway.IntentMessageContent,
 			),
