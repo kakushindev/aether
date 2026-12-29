@@ -1,16 +1,22 @@
 name: Build & Push to container registry
 
 on:
-  release:
-    types: [created]
   push:
-    branches:
-      - main
+    branches: [main]
+    tags: ['v*']
   pull_request:
-    branches:
-      - "**"
     paths:
       - "Dockerfile"
+      - ".github/workflows/docker.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -18,6 +24,8 @@ jobs:
     steps:
       - name: Check Out Repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Docker Buildx
         id: buildx
@@ -28,24 +36,10 @@ jobs:
         if: ${{ github.event_name != 'pull_request' }}
         with:
           registry: ghcr.io
-          username: ${{ github.repository_owner }}
+          username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract tag name
-        id: tags
-        if: ${{ github.event_name == 'release' }}
-        run: echo "name=${GITHUB_REF##*/}" >> "$GITHUB_OUTPUT"
-
-      - name: Extract flavor
-        id: flavor
-        run: if [ "${{ github.event_name }}" = "release" ]; then echo "name=" >> "$GITHUB_OUTPUT"; else echo "name=-dev" >> "$GITHUB_OUTPUT"; fi
-
-      - id: string
-        uses: ASzc/change-string-case-action@ecd1412d078f2e06e9eedcbaa6fcd988151c3f82 # v8
-        with:
-          string: ${{ github.repository }}
-
-      - name: Get build time
+      - name: Get current unix timestamp
         id: timestamp
         run: echo "timestamp=$(date +%s)" >> "$GITHUB_OUTPUT"
 
@@ -56,18 +50,20 @@ jobs:
         with:
           flavor: |
             latest=auto
-            suffix=${{ steps.flavor.outputs.name }}
-          images: "ghcr.io/${{ steps.string.outputs.lowercase }}"
+          images: ghcr.io/${{ github.repository }}
           tags: |
-            ${{ steps.tags.outputs.name }}
-            latest
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            type=ref,event=branch
             type=ref,event=branch,suffix=-${{ steps.timestamp.outputs.timestamp }}
+            type=sha,prefix=,suffix=,format=short
+            type=sha,prefix=,suffix=,format=long
 
       - name: Build and push
         id: docker_build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          file: Dockerfile
           context: ./
           platforms: "linux/amd64"
           tags: ${{ steps.img_meta.outputs.tags }}
@@ -75,5 +71,3 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           cache-from: type=gha,mode=max
           cache-to: type=gha,mode=max
-          secrets: |
-            GITHUB_SHA=${{ github.sha }}
