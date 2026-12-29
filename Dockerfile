@@ -1,21 +1,31 @@
-FROM golang:1.23-alpine as build-stage
+FROM golang:1.27-alpine3.25 AS build-stage
 
 WORKDIR /tmp/build
+
+COPY go.mod go.sum ./
+RUN go mod download
 
 COPY . .
 
 # Build the project
-RUN go build .
+RUN CGO_ENABLED=0 go build .
 
-FROM alpine:3
+FROM alpine:3.25
 
-LABEL name "aether"
-LABEL maintainer "Satou Fuyuki <satoufuyuki@proton.me>"
+LABEL name="aether"
+LABEL maintainer="Satou Fuyuki <satoufuyuki@proton.me>"
 
 WORKDIR /app
 
-# Install needed deps
-RUN apk add --no-cache tini
+# Install needed deps, yt-dlp uses QuickJS for YouTube and ffmpeg to merge video with audio
+RUN apk add --no-cache tini ffmpeg quickjs-ng python3 py3-pip \
+    && echo "--js-runtimes quickjs" > /etc/yt-dlp.conf
+
+# Sites break old versions regularly, bump this when downloads start to fail
+ARG YTDLP_VERSION=2026.12.12
+RUN python3 -m venv /opt/yt-dlp \
+    && /opt/yt-dlp/bin/pip install --no-cache-dir "yt-dlp[default,curl-cffi]==${YTDLP_VERSION}" \
+    && ln -s /opt/yt-dlp/bin/yt-dlp /usr/local/bin/yt-dlp
 
 COPY --from=build-stage /tmp/build/aether main
 

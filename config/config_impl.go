@@ -1,6 +1,6 @@
 package config
 
-import "github.com/caarlos0/env/v10"
+import "github.com/caarlos0/env/v11"
 
 func NewConfig() (config Config, err error) {
 	config = Config{}

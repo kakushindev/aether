@@ -33,8 +33,10 @@ func Run() {
 	commands.RegisterCategory(downloader.NewDownloaderCategory(c))
 
 	// Register all listeners
+	messages := listeners.NewMessages(c)
 	c.GetInstance().AddEventListeners(
-		bot.NewListenerFunc(listeners.NewMessageCreate(c).OnEvent),
+		bot.NewListenerFunc(messages.OnCreate),
+		bot.NewListenerFunc(messages.OnUpdate),
 		bot.NewListenerFunc(listeners.NewReady(c).OnEvent),
 	)
 

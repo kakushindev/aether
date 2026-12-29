@@ -1,3 +1,4 @@
+// Package tiktok downloads TikTok videos and slideshows without watermark.
 package tiktok
 
 import (
@@ -5,299 +6,185 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/corpix/uarand"
-	"github.com/disgoorg/disgo/discord"
-	"github.com/disgoorg/snowflake/v2"
-	"github.com/dlclark/regexp2"
-	"github.com/go-resty/resty/v2"
-	"github.com/kakushindev/aether/response"
-	"github.com/kakushindev/aether/utils"
-	"github.com/redis/go-redis/v9"
 	"log/slog"
-	"strconv"
+	"net/http"
+	"net/url"
 	"time"
+
+	"github.com/kakushindev/aether/links"
+	"github.com/kakushindev/aether/media"
+	"github.com/kakushindev/aether/services/ytdlp"
+	"github.com/redis/go-redis/v9"
+	"golang.org/x/time/rate"
 )
 
-var MobilePattern = regexp2.MustCompile(`^(?:https?:\/\/)?(?:vm|vt|www).tiktok.com\/(?:t\/\w+|\w+)`, 0)
-var VideoPattern = regexp2.MustCompile(`^(?:http:\/\/|https:\/\/|)(?:www\.|m\.|)tiktok\.com\/(@.+)\/(?:video|photo)\/([0-9]+)`, 0)
+// The signed media URLs in a response stay valid for a few hours.
+const cacheTTL = time.Hour
 
-type Client interface {
-	// ResolvePost resolves the given post id and returns the raw data
-	ResolvePost(id string) (*RawAweme, error)
-	// ResolvePostId resolves the given url and returns the post id
-	ResolvePostId(url string) (string, error)
-	// ParseRawPost parses the given raw data and returns the parsed data
-	ParseRawPost(raw RawAweme) *ParsedData
-	// IsTikTokPost checks if the given url is a TikTok post
-	IsTikTokPost(url string) bool
-	// FetchPost fetches the post data from the given url (from cache if available)
-	FetchPost(awemeId string) (*ParsedData, error)
-	// CachePost caches the given post
-	CachePost(data ParsedData) error
-	// CachedPost returns the cached post
-	CachedPost(awemeId string) (*ParsedData, error)
-	// ToReadableMessage formats the media content to readable message
-	ToReadableMessage(opts ToReadableMessageOpts) *discord.MessageCreateBuilder
+type Client struct {
+	http    *http.Client
+	redis   *redis.Client
+	ytdlp   *ytdlp.Client
+	limiter *rate.Limiter
 }
 
-type tiktokClient struct {
-	client *resty.Client
-	redis  *redis.Client
+func New(httpClient *http.Client, redisClient *redis.Client, fallback *ytdlp.Client) *Client {
+	return &Client{
+		http:  httpClient,
+		redis: redisClient,
+		ytdlp: fallback,
+		// tikwm rejects more than one request per second.
+		limiter: rate.NewLimiter(rate.Every(1100*time.Millisecond), 1),
+	}
 }
 
-func (t *tiktokClient) ToReadableMessage(opts ToReadableMessageOpts) *discord.MessageCreateBuilder {
-	data := opts.Data
-	var baseMessage = discord.NewMessageCreateBuilder().
-		SetMessageReferenceByID(opts.MessageReference).
-		SetAllowedMentions(&discord.AllowedMentions{RepliedUser: true, Users: []snowflake.ID{opts.Author.ID}})
+type tikwmResponse struct {
+	Code int             `json:"code"`
+	Msg  string          `json:"msg"`
+	Data json.RawMessage `json:"data"`
+}
 
-	caption := utils.EscapeMarkdown(data.Caption, utils.EscapeMarkdownOptions{
-		Bold:              true,
-		BulletedList:      true,
-		CodeBlock:         true,
-		CodeBlockContent:  false,
-		Escape:            true,
-		Heading:           true,
-		InlineCode:        true,
-		InlineCodeContent: false,
-		Italic:            true,
-		MaskedLink:        true,
-		NumberedList:      true,
-		Spoiler:           true,
-		Strikethrough:     true,
-		Underline:         true,
-	})
+type tikwmPost struct {
+	ID string `json:"id"`
+	// Title is the full caption.
+	Title string `json:"title"`
+	// Play is the H.264 video. The HD variant is HEVC, which not every Discord client plays.
+	Play         string   `json:"play"`
+	Images       []string `json:"images"`
+	Music        string   `json:"music"`
+	PlayCount    int64    `json:"play_count"`
+	DiggCount    int64    `json:"digg_count"`
+	CommentCount int64    `json:"comment_count"`
+	Author       struct {
+		UniqueID string `json:"unique_id"`
+	} `json:"author"`
+}
 
-	if opts.AttachmentUrl == nil && opts.File != nil {
-		return baseMessage.
-			SetFiles(opts.File).
-			SetContentf("**Requested by %s**", opts.Author.Mention()).
-			AddEmbeds(
-				response.CreateEmbed(response.ColorDiscordDark, nil, nil).
-					SetTitlef("**@%s**", data.Author.UniqueId).
-					SetURL(data.Url).
-					SetDescription(fmt.Sprintf("%s\n\n**❤️ `%s` • 💬 `%s` • ▶️ `%s`**", caption, strconv.Itoa(data.Statistics.DiggCount), strconv.Itoa(data.Statistics.CommentCount), strconv.Itoa(data.Statistics.PlayCount))).
-					Build())
+// Fetch asks tikwm.com for the post and falls back to yt-dlp, which can't read slideshows.
+func (c *Client) Fetch(ctx context.Context, link links.Link) (*media.Post, error) {
+	if link.ID == "" {
+		var err error
+		if link, err = c.resolveShare(ctx, link); err != nil {
+			return nil, err
+		}
 	}
 
-	return baseMessage.
-		SetContentf("**Requested by %s**\n"+
-			"### **[@%s](<%s>)**\n"+
-			"> **❤️ `%s` • 💬 `%s` • ▶️ `%s`**\n"+
-			"> %s\n"+
-			"%s",
-			opts.Author.Mention(),
-			data.Author.UniqueId,
-			data.Url,
-			strconv.Itoa(data.Statistics.DiggCount), strconv.Itoa(data.Statistics.CommentCount), strconv.Itoa(data.Statistics.PlayCount),
-			caption,
-			opts.Author,
-		)
+	post, tikwmErr := c.fetchTikwm(ctx, link)
+	if tikwmErr == nil {
+		return post, nil
+	}
+	slog.Warn("tikwm failed, falling back to yt-dlp", slog.String("url", link.URL), slog.Any("err", tikwmErr))
+
+	post, err := c.ytdlp.Fetch(ctx, link)
+	if err != nil {
+		return nil, errors.Join(tikwmErr, err)
+	}
+	return post, nil
 }
 
-func (t *tiktokClient) FetchPost(awemeId string) (*ParsedData, error) {
-	if cachedData, err := t.CachedPost(awemeId); err == nil && cachedData != nil {
-		return cachedData, nil
+func (c *Client) resolveShare(ctx context.Context, link links.Link) (links.Link, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link.URL, nil)
+	if err != nil {
+		return link, err
+	}
+	req.Header.Set("User-Agent", media.UserAgent)
+	res, err := c.http.Do(req)
+	if err != nil {
+		return link, fmt.Errorf("resolving share link: %w", err)
+	}
+	res.Body.Close()
+
+	resolved, ok := links.Parse(res.Request.URL.String())
+	if !ok || resolved.ID == "" {
+		return link, fmt.Errorf("share link leads to %s, which is not a post", res.Request.URL.Redacted())
+	}
+	return resolved, nil
+}
+
+func (c *Client) fetchTikwm(ctx context.Context, link links.Link) (*media.Post, error) {
+	key := "tikwm:" + link.ID
+	raw, err := c.redis.Get(ctx, key).Bytes()
+	if err == nil {
+		return c.parseTikwm(raw, link)
+	}
+	if !errors.Is(err, redis.Nil) {
+		slog.Warn("failed to read tiktok cache", slog.Any("err", err))
 	}
 
-	rawData, err := t.ResolvePost(awemeId)
+	if raw, err = c.requestTikwm(ctx, link); err != nil {
+		return nil, err
+	}
+	post, err := c.parseTikwm(raw, link)
 	if err != nil {
 		return nil, err
 	}
+	if err := c.redis.Set(ctx, key, raw, cacheTTL).Err(); err != nil {
+		slog.Warn("failed to cache tiktok post", slog.Any("err", err))
+	}
+	return post, nil
+}
 
-	parsedData := t.ParseRawPost(*rawData)
-	if err := t.CachePost(*parsedData); err != nil {
-		slog.Error("failed to cache post", slog.Any("error", err))
+func (c *Client) requestTikwm(ctx context.Context, link links.Link) ([]byte, error) {
+	if err := c.limiter.Wait(ctx); err != nil {
 		return nil, err
 	}
-
-	return parsedData, nil
-}
-
-func redisTikTokKey(awemeId string) string {
-	return fmt.Sprintf("tiktok:%s", awemeId)
-}
-
-func (t *tiktokClient) CachePost(data ParsedData) (err error) {
-	if t.redis.Exists(context.Background(), redisTikTokKey(data.Id)).Val() == 1 {
-		return nil
-	}
-
-	if jsonData, err := json.Marshal(data); err == nil {
-		return t.redis.Set(context.Background(), redisTikTokKey(data.Id), string(jsonData), time.Hour*24*14).Err()
-	}
-
-	return
-}
-
-func (t *tiktokClient) CachedPost(awemeId string) (*ParsedData, error) {
-	if t.redis.Exists(context.Background(), redisTikTokKey(awemeId)).Val() == 0 {
-		return nil, nil
-	}
-
-	if data, err := t.redis.Get(context.Background(), redisTikTokKey(awemeId)).Result(); err == nil {
-		var parsedData ParsedData
-		if err := json.Unmarshal([]byte(data), &parsedData); err == nil {
-			return &parsedData, nil
-		}
-	}
-
-	return nil, errors.New("failed to parse cached data")
-}
-
-func (t *tiktokClient) IsTikTokPost(url string) bool {
-	if res, err := MobilePattern.MatchString(url); err == nil {
-		if res2, err := VideoPattern.MatchString(url); err == nil && res2 {
-			return res2
-		}
-
-		return res
-	}
-
-	return false
-}
-
-func getVideoPatternResult(url string) []regexp2.Group {
-	if match, err := VideoPattern.FindStringMatch(url); err == nil && match != nil {
-		return match.Groups()
-	}
-	return []regexp2.Group{}
-}
-
-func (t *tiktokClient) ResolvePost(id string) (rawAweme *RawAweme, err error) {
-	response, err := t.client.R().
-		SetHeader("User-Agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36").
-		SetResult(&APIResponse{}).
-		SetQueryParams(map[string]string{
-			"aweme_id":        id,
-			"iid":             "7318518857994389254",
-			"device_id":       "7318517321748022790",
-			"channel":         "googleplay",
-			"app_name":        "musical_ly",
-			"version_code":    "300904",
-			"device_platform": "android",
-			"device_type":     "ASUS_Z01QD",
-			"os_version":      "9",
-		}).
-		Get("https://api22-normal-c-alisg.tiktokv.com/aweme/v1/feed/")
-
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.tikwm.com/api/?url="+url.QueryEscape(link.URL), nil)
 	if err != nil {
-		return
+		return nil, err
+	}
+	res, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("tikwm answered %s", res.Status)
 	}
 
-	var result = response.Result().(*APIResponse)
-	if len(result.AwemeList) == 0 {
-		err = errors.New("aweme_list is empty")
-		return
+	var body tikwmResponse
+	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+		return nil, fmt.Errorf("decoding tikwm response: %w", err)
 	}
-
-	for _, aweme := range result.AwemeList {
-		if aweme.AwemeId == id {
-			rawAweme = &aweme
-			break
-		}
+	if body.Code != 0 {
+		return nil, fmt.Errorf("tikwm: %s", body.Msg)
 	}
-
-	if rawAweme == nil {
-		err = errors.New("no post matched")
-		return
-	}
-
-	return
-
+	return body.Data, nil
 }
 
-func (t *tiktokClient) ResolvePostId(url string) (finalId string, err error) {
-	if videoPatternRes := getVideoPatternResult(url); len(videoPatternRes) > 0 {
-		finalId = videoPatternRes[2].String()
-		return
+func (c *Client) parseTikwm(raw []byte, link links.Link) (*media.Post, error) {
+	var data tikwmPost
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return nil, fmt.Errorf("decoding tikwm post: %w", err)
+	}
+	// tikwm answers with an unrelated video if it doesn't know the ID.
+	if data.ID != link.ID {
+		return nil, fmt.Errorf("tikwm returned post %q instead of %q", data.ID, link.ID)
 	}
 
-	if mobilePatternResult, _ := MobilePattern.FindStringMatch(url); mobilePatternResult.Length > 0 {
-		if res, respErr := t.client.R().
-			SetHeader("User-Agent", uarand.GetRandom()).
-			Head(url); err == nil {
-			if videoPatternRes := getVideoPatternResult(res.RawResponse.Request.URL.String()); len(videoPatternRes) > 0 {
-				finalId = videoPatternRes[2].String()
-				err = nil
-				return
-			}
-
-			err = errors.New("Bad url received from redirect response: " + res.RawResponse.Request.URL.String())
-			return
-		} else {
-			err = respErr
-			return
+	profile := "https://www.tiktok.com/@" + data.Author.UniqueID
+	link.Handle = data.Author.UniqueID
+	link.URL = profile + "/video/" + data.ID
+	post := &media.Post{
+		Author:    "@" + data.Author.UniqueID,
+		AuthorURL: profile,
+		Caption:   data.Title,
+		Likes:     data.DiggCount,
+		Comments:  data.CommentCount,
+		Views:     data.PlayCount,
+	}
+	if len(data.Images) > 0 {
+		link.URL = profile + "/photo/" + data.ID
+		for _, image := range data.Images {
+			post.Items = append(post.Items, media.Item{Fetch: media.FromURL(c.http, image)})
 		}
-	}
-
-	err = errors.New("invalid url provided")
-	return
-}
-
-func (t *tiktokClient) ParseRawPost(data RawAweme) (parsedData *ParsedData) {
-	var url string
-	urlDict := map[int]string{
-		0:   "video",
-		51:  "video",
-		55:  "video",
-		58:  "video",
-		61:  "video",
-		150: "image",
-	}
-
-	urlType, ok := urlDict[data.AwemeType]
-	if ok == false {
-		urlType = "video"
-		url = fmt.Sprintf("https://www.tiktok.com/@%s/video/%s", data.Author.UniqueId, data.AwemeId)
+		if data.Music != "" {
+			post.Audio = media.FromURL(c.http, data.Music)
+		}
+	} else if data.Play != "" {
+		post.Items = []media.Item{{Fetch: media.FromURL(c.http, data.Play)}}
 	} else {
-		url = fmt.Sprintf("https://www.tiktok.com/@%s/photo/%s", data.Author.UniqueId, data.AwemeId)
+		return nil, errors.New("tikwm returned no media")
 	}
-
-	parsedData = &ParsedData{
-		Id:         data.AwemeId,
-		Url:        url,
-		Caption:    data.Desc,
-		CreateTime: int64(data.CreateTime),
-		Author:     data.Author,
-		Music:      data.Music,
-		Statistics: data.Statistics,
-		CoverData: &ParsedCoverData{
-			Cover:        data.Video.Cover,
-			OriginCover:  data.Video.OriginCover,
-			DynamicCover: data.Video.DynamicCover,
-		},
-		Hashtags:  data.TextExtra,
-		UrlType:   urlType,
-		VideoData: nil,
-		ImageData: nil,
-	}
-
-	if parsedData.UrlType == "video" {
-		wmURL := data.Video.DownloadAddr.UrlList[0]
-		parsedData.VideoData = &ParsedVideoData{
-			WmVideoURL:   wmURL,
-			HDWmVideoURL: wmURL,
-			HDVideoURL:   data.Video.PlayAddr.UrlList[0],
-			VideoURL:     data.Video.BitRate[0].PlayAddr.UrlList[0],
-		}
-	} else if parsedData.UrlType == "image" {
-		var images []string
-		var wmImages []string
-
-		for i := 0; i < len(data.ImagePostInfo.Images); i++ {
-			images = append(images, data.ImagePostInfo.Images[i].DisplayImage.UrlList[0])
-			wmImages = append(wmImages, data.ImagePostInfo.Images[i].OwnerWatermarkImage.UrlList[0])
-		}
-		parsedData.ImageData = &ParsedImageData{
-			WMImages: wmImages,
-			Images:   images,
-		}
-	}
-
-	return
-}
-
-func NewTikTokService(restyClient *resty.Client, redis *redis.Client) Client {
-	return &tiktokClient{restyClient, redis}
+	post.Link = link
+	return post, nil
 }

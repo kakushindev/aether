@@ -1,95 +1,101 @@
 package services
 
 import (
-	"encoding/binary"
+	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os/exec"
+
 	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/disgo/webhook"
 	"github.com/disgoorg/snowflake/v2"
-	"github.com/go-resty/resty/v2"
 	"github.com/kakushindev/aether/config"
-	"github.com/kakushindev/aether/services/instagram"
-	"github.com/kakushindev/aether/services/snaptik"
+	"github.com/kakushindev/aether/links"
+	"github.com/kakushindev/aether/media"
 	"github.com/kakushindev/aether/services/tiktok"
-	"github.com/kakushindev/aether/services/youtube"
+	"github.com/kakushindev/aether/services/twitter"
+	"github.com/kakushindev/aether/services/ytdlp"
 	"github.com/redis/go-redis/v9"
 )
 
-var fileSizeLimit = []int64{
-	(25 * 1024 * 1024) - 1000,  // Tier 0
-	(25 * 1024 * 1024) - 1000,  // Tier 1
-	(50 * 1024 * 1024) - 1000,  // Tier 2
-	(100 * 1024 * 1024) - 1000, // Tier 3
+const mib = 1024 * 1024
+
+// UploadLimit is the file size bots may upload to a guild with the given boost level.
+func UploadLimit(tier discord.PremiumTier) int64 {
+	switch tier {
+	case discord.PremiumTier2:
+		return 50 * mib
+	case discord.PremiumTier3:
+		return 100 * mib
+	default:
+		return 20 * mib
+	}
 }
 
-type Services interface {
-	GetTikTokClient() tiktok.Client
-	GetSnaptikClient() snaptik.Client
-	GetYouTubeClient() youtube.Client
-	InstagramClient() instagram.Client
-	DownloadMedia(url string) (*resty.Response, error)
-	SendMediaToWebhook(file *discord.File, guild discord.Guild, author discord.User) (*discord.Message, error)
-	IsMediaTooLarge(guild discord.Guild, buffer []byte) bool
+type Services struct {
+	Twitter *twitter.Client
+
+	tiktok  *tiktok.Client
+	ytdlp   *ytdlp.Client
+	webhook *webhook.Client
 }
 
-type services struct {
-	httpClient      *resty.Client
-	tiktokClient    tiktok.Client
-	youtubeClient   youtube.Client
-	instagramClient instagram.Client
-	snaptikClient   snaptik.Client
-	boostedWebhook  *config.BoostedServerWebhook
-}
-
-func (s services) GetSnaptikClient() snaptik.Client {
-	return s.snaptikClient
-}
-
-func (s services) GetYouTubeClient() youtube.Client {
-	return s.youtubeClient
-}
-
-func (s services) IsMediaTooLarge(guild discord.Guild, byte []byte) bool {
-	return int64(binary.Size(byte)) > fileSizeLimit[guild.PremiumTier]
-}
-
-func (s services) SendMediaToWebhook(file *discord.File, guild discord.Guild, author discord.User) (msg *discord.Message, err error) {
-	if s.boostedWebhook == nil || s.boostedWebhook.Token == "" || s.boostedWebhook.ID == "" {
-		return nil, errors.New("no boosted server webhook found")
+func New(conf config.Config, redisClient *redis.Client) (*Services, error) {
+	if _, err := exec.LookPath(conf.YtDlpPath); err != nil {
+		slog.Warn("yt-dlp is missing, only TikTok downloads will work", slog.Any("err", err))
 	}
 
-	hook := webhook.New(snowflake.MustParse(s.boostedWebhook.ID), s.boostedWebhook.Token)
-	message, err := hook.CreateMessage(discord.NewWebhookMessageCreateBuilder().
-		SetFiles(file).
-		SetContentf("Requested by **%s** **[`%s`]** on **%s** **[`%s`]**", author.Username, author.ID.String(), guild.Name, guild.ID.String()).
-		Build())
+	httpClient := &http.Client{}
+	yt := ytdlp.New(conf.YtDlpPath, httpClient)
+	s := &Services{
+		Twitter: twitter.New(httpClient),
+		tiktok:  tiktok.New(httpClient, redisClient, yt),
+		ytdlp:   yt,
+	}
 
+	if hook := conf.BoostedServerWebhook; hook.ID != "" && hook.Token != "" {
+		id, err := snowflake.Parse(hook.ID)
+		if err != nil {
+			return nil, fmt.Errorf("parsing BOOSTED_SERVER_WEBHOOK_ID: %w", err)
+		}
+		s.webhook = webhook.New(id, hook.Token)
+	}
+	return s, nil
+}
+
+// Fetch looks up a post. Its media is only downloaded on demand.
+func (s *Services) Fetch(ctx context.Context, link links.Link) (*media.Post, error) {
+	if link.Platform == links.TikTok {
+		return s.tiktok.Fetch(ctx, link)
+	}
+	return s.ytdlp.Fetch(ctx, link)
+}
+
+// HostingLimit is the file size Host accepts, 0 if there is no boosted server.
+func (s *Services) HostingLimit() int64 {
+	if s.webhook == nil {
+		return 0
+	}
+	return UploadLimit(discord.PremiumTier3)
+}
+
+// Host uploads a file to the boosted server and returns its URL.
+func (s *Services) Host(ctx context.Context, file *discord.File, requester snowflake.ID) (string, error) {
+	message, err := s.webhook.CreateMessage(
+		discord.NewWebhookMessageCreate().
+			WithFiles(file).
+			WithContentf("Requested by `%s`", requester),
+		rest.CreateWebhookMessageParams{Wait: true},
+		rest.WithCtx(ctx),
+	)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-
-	return message, nil
-}
-
-func (s services) DownloadMedia(url string) (*resty.Response, error) {
-	return s.httpClient.R().Get(url)
-}
-
-func (s services) GetTikTokClient() tiktok.Client {
-	return s.tiktokClient
-}
-
-func (s services) InstagramClient() instagram.Client {
-	return s.instagramClient
-}
-
-func NewServices(resty *resty.Client, webhook *config.BoostedServerWebhook, redis *redis.Client) Services {
-	return &services{
-		httpClient:      resty,
-		tiktokClient:    tiktok.NewTikTokService(resty, redis),
-		boostedWebhook:  webhook,
-		youtubeClient:   youtube.NewYouTubeClient(resty),
-		snaptikClient:   snaptik.NewSnaptik(resty),
-		instagramClient: instagram.NewService(resty, redis),
+	if len(message.Attachments) == 0 {
+		return "", errors.New("webhook message has no attachment")
 	}
+	return message.Attachments[0].URL, nil
 }
