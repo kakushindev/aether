@@ -31,7 +31,7 @@ Add these next to a TikTok or Instagram link:
 ## Inviting him
 
 1. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications).
-2. Under **Bot**, enable the **Presence**, **Server Members**, and **Message Content** intents.
+2. Under **Bot**, enable the **Message Content** intent, which he needs to see links.
 3. Invite it with the `bot` and `applications.commands` scopes and these permissions:
    - View Channels, Send Messages, Read Message History, Embed Links, Attach Files
    - Manage Messages, to hide the original embeds (optional)
@@ -96,6 +96,10 @@ Set these as environment variables or in `.env`.
 - **Private posts:** he can only reach what is visible without an account.
 
 Please only download what you have the right to share.
+
+## Privacy
+
+Aether doesn't store your messages. The [privacy policy](PRIVACY.md) explains what happens with links.
 
 ## License
 
